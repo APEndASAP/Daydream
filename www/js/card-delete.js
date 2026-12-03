@@ -8,8 +8,9 @@
      ② 因为进了 TA 的禁词，这个角色以后抽字卡就抽不到这几张了；
      ③ 角色**也能反向操作**：把已经在禁词里、且是**自己当初移进去**的字卡放出来
         （从 c.banWords 移除，字卡重新可被抽取）。绝不碰玩家手动设的禁词；
-     ④ 触发带两级投币（20261122 玩家要求）：
-        先过概率，再 50% 真做 / 50% 这次不做 —— 「想过，又算了」；
+     ④ 触发是纯概率型（20261128 玩家定案：去掉二次投币）：
+        每次「掷骰机会」按 2% 判一次，抽中即做，不存在「抽中了又算了」；
+        掷骰由 app.js 的角色心跳调度，**不再依赖玩家发消息**，也不占用主动消息的节奏；
      ⑤ 每次动作有每轮上限（20261123 玩家要求）：硬顶 30 张，角色默认申请 20~30 张；
         且「移进禁词」不再直接做 —— 先发一张**申请卡**，玩家可以在卡上改条数，
         点「同意」才真的移（点「算了」就什么都不动）。放出去仍按随机数量，不受此上限影响；
@@ -27,16 +28,17 @@
 
    其它实现要点：
      · 日志落 kv（cardDeleteLog），记 action: 'add' | 'remove'，刷新后还能查/能撤；
-     · 概率 4% × 50% ≈ 等效 2%（玩家要的 2% 观感）；同一角色 72 小时冷却（移进/移出共用）；
+     · 概率 2%（抽中即做）；同一角色 72 小时冷却（移进/移出共用）；由 app.js 的心跳调度掷骰；
      · 群聊不触发；字卡总数 < 8 张不触发（移进侧）；
      · 投递走主项目同一条管道 deliverCharMessage，万一投递失败自动回滚，绝不「改了却不说」。
    ============================================================ */
 (function () {
   'use strict';
 
-  const CD_CHANCE = 0.04;                   // 基础概率 4%，再过 50% 投币 → 等效 2%
-  const CD_COIN = 0.5;                      // 第二级投币：真做 / 这次算了
-  const CD_COOLDOWN_MS = 72 * 3600 * 1000;  // 同一角色 72 小时内不再做（移进移出共用）
+  /* 20261128（玩家定案）：去掉「命中后再 50% 算了」的二次投币 —— 抽中即执行。
+     两级投币时代是 0.04 × 0.5 = 等效 2%，现在直接 0.02，观感与原来一致，
+     但不再出现「抽中了却什么都不做」这种让人以为是 bug 的空转。 */
+  const CD_CHANCE = 0.02;                   // 每次掷骰 2%，抽中即做（无二次投币、无冷却，20261128b）
   const CD_MIN_TOTAL = 8;                   // 字卡总数少于这个数就别动了
   /* 20261123（玩家要求）：⑩ 每轮移进禁词有上限，硬顶 30 张；角色"先申请"一个条数，
      默认落在 20~30 之间（随机），玩家在申请卡上可以改，但改不出 1~30 这个范围。
@@ -327,7 +329,9 @@
     return 0;
   }
 
-  /* ---------- 触发判定：由 generateCharReply 开头调用 ---------- */
+  /* ---------- 触发判定：由 app.js 的角色心跳（_proactiveScan）定期调用 ----------
+     20261128：不再挂在 generateCharReply 上 —— 那是「玩家发消息」的链路，
+     角色自己不动就永远不会发生。现在它是角色自己的主动互动，独立掷骰。 */
   async function bmCardDeleteMaybe(charId) {
     try {
       if (typeof currentGroupId !== 'undefined' && currentGroupId) return null;   // 群聊不碰
@@ -335,18 +339,16 @@
       if (!c) return null;
       if (!cdAllowed(c)) return null;                                             // 玩家关了开关
 
-      const log = await cdLogGet();
-      const last = log.find((r) => r && r.charId === charId);
-      if (last && (Date.now() - (last.at || 0)) < CD_COOLDOWN_MS) return null;    // 冷却中（移进移出共用）
+      /* 先掷骰再读库：98% 的 tick 在这里就落空了，没必要为它读一次 IndexedDB
+         （15 秒一 tick，一天上千次） */
+      if (Math.random() >= CD_CHANCE) return null;                                // 概率，抽中即做
 
+      const log = await cdLogGet();
       const addPool = cdCandidates(c);
       const rmPool = cdRemovable(c, log);
       const canAdd = addPool.length >= CD_MIN_TOTAL;
       const canRm = rmPool.length > 0;
       if (!canAdd && !canRm) return null;
-
-      if (Math.random() >= CD_CHANCE) return null;                                // 第一级：概率
-      if (Math.random() >= CD_COIN) return null;                                  // 第二级：50% 算了
 
       /* 两边都能做 → 各一半；只有一边 → 做那一边 */
       let action;

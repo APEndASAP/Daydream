@@ -6480,8 +6480,20 @@ function camResolve(){
    做法：短开每一颗后摄，取 48×48 中心画面，与主摄比对「同一场景的缩放倍率」。
    候选比主摄宽 1.25 倍以上才算超广角；标定失败不硬凑（0.5× 直接置灰，
    总比切过去发现画面没变化强）。 */
-function _camGrab64(st){
+function _camGrab64(st, timeoutMs){
   return new Promise(function(res){
+    let done = false, tk = 0;
+    const fin = function(v){
+      if (done) return;
+      done = true;
+      if (tk){ try { clearTimeout(tk); } catch(e){} tk = 0; }
+      res(v);
+    };
+    /* ★ 20261201 修「点 0.5× 直接卡死 / 闪退」：
+       摄像头被别的流占着时，v.play() 既不 resolve 也不 reject（真机实测），
+       旧的实现于是永远挂在这里 → 玩家看到画面冻住，强杀进程就是「闪退」。
+       现在每一步都有硬超时，超时按「这颗拿不到画面」处理，流程一定往下走。 */
+    tk = setTimeout(function(){ fin(null); }, timeoutMs || 2600);
     try {
       const doc = document;
       const v = doc.createElement('video');
@@ -6490,6 +6502,7 @@ function _camGrab64(st){
         setTimeout(function(){
           try {
             const vw = v.videoWidth, vh = v.videoHeight;
+            if (!vw || !vh){ fin(null); return; }
             const side = Math.min(vw, vh);
             const cv = doc.createElement('canvas'); cv.width = 48; cv.height = 48;
             const g = cv.getContext('2d');
@@ -6500,11 +6513,11 @@ function _camGrab64(st){
               px[i] = d[i * 4] * 0.299 + d[i * 4 + 1] * 0.587 + d[i * 4 + 2] * 0.114;
             }
             v.srcObject = null;
-            res(px);
-          } catch (e){ res(null); }
+            fin(px);
+          } catch (e){ fin(null); }
         }, 380);   /* 20261109：620ms → 380ms，四颗镜头省约 1 秒 */
-      }).catch(function(){ res(null); });
-    } catch (e){ res(null); }
+      }).catch(function(){ fin(null); });
+    } catch (e){ fin(null); }
   });
 }
 function _camCropScale(px, k){
@@ -6535,47 +6548,69 @@ function _camBestK(a, b){          /* a 更广时：a 的中心 1/k 区域放大
 async function camCalibrateWide(){
   if (camWideLens()) return true;
   if (_camCalibrating) return _camCalibrating;
+  /* 探测和标定都在开流，两把锁必须互斥：探测没结束就不要开始标定 */
+  if (_camProbing){ try { await _camProbing; } catch (e){} }
   const main = camMainLens();
   if (!main || camLenses.length < 2) return false;
   _camCalibrating = (async function(){
     const key = camLensKey();
+    const wasLive = !!camStream;
+    const prevIdx = camLensIdx;
     /* 20261109：标定要独占摄像头，会打断正在出画面的流 → 先冻结最后一帧，
-       期间用户看到的是静止画面而不是黑屏；9 秒兜底一定会揭开。 */
+       期间用户看到的是静止画面而不是黑屏；14 秒兜底一定会揭开。 */
     try { camFreezeFrame(); } catch (e){}
-    camThawForce(9000);
-    let mainPx = null;
+    camThawForce(14000);
+    /* ★ 20261201 修「0.5× 卡死 / 闪退」的真因：
+       真机上同一时刻只能有一颗摄像头被占用（见下方换流注释），
+       而旧代码在**玩家的流还活着**的时候就去 getUserMedia 开主摄标定，
+       新流抢不到设备 → play() 永远不返回 → 整个流程挂死在冻结帧上。
+       ⇒ 标定前必须先把正在出画面的流真停掉，标定完再接回来。 */
+    if (camStream){
+      try { camStream.getTracks().forEach(function(t){ t.stop(); }); } catch (e){}
+      camStream = null; camLiveOn = false;
+    }
     try {
-      const st = await navigator.mediaDevices.getUserMedia({
-        audio: false, video: { deviceId: { exact: main.id }, width: { ideal: 1280 }, height: { ideal: 720 } }
-      });
-      mainPx = await _camGrab64(st);
-      st.getTracks().forEach(function(t){ t.stop(); });
-    } catch (e){ mainPx = null; }
-    if (!mainPx) return false;
-    let bestLens = null, bestK = 0, bestE = Infinity;
-    for (let i = 0; i < camLenses.length; i++){
-      const l = camLenses[i];
-      if (l.id === main.id) continue;
-      let px = null;
+      let mainPx = null;
       try {
         const st = await navigator.mediaDevices.getUserMedia({
-          audio: false, video: { deviceId: { exact: l.id }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          audio: false, video: { deviceId: { exact: main.id }, width: { ideal: 1280 }, height: { ideal: 720 } }
         });
-        px = await _camGrab64(st);
+        mainPx = await _camGrab64(st);
         st.getTracks().forEach(function(t){ t.stop(); });
-      } catch (e){ px = null; }
-      if (!px) continue;
-      const r = _camBestK(px, mainPx);
-      if (r.k >= 1.25 && r.e < bestE){ bestE = r.e; bestK = r.k; bestLens = l; }
-      await new Promise(function(r2){ setTimeout(r2, 120); });   /* 20261109：220ms → 120ms */
+      } catch (e){ mainPx = null; }
+      if (!mainPx) return false;
+      let bestLens = null, bestK = 0, bestE = Infinity;
+      for (let i = 0; i < camLenses.length; i++){
+        const l = camLenses[i];
+        if (l.id === main.id) continue;
+        let px = null;
+        try {
+          const st = await navigator.mediaDevices.getUserMedia({
+            audio: false, video: { deviceId: { exact: l.id }, width: { ideal: 1280 }, height: { ideal: 720 } }
+          });
+          px = await _camGrab64(st);
+          st.getTracks().forEach(function(t){ t.stop(); });
+        } catch (e){ px = null; }
+        if (!px) continue;
+        const r = _camBestK(px, mainPx);
+        if (r.k >= 1.25 && r.e < bestE){ bestE = r.e; bestK = r.k; bestLens = l; }
+        await new Promise(function(r2){ setTimeout(r2, 120); });   /* 20261109：220ms → 120ms */
+      }
+      if (!bestLens) return false;
+      camLenses.forEach(function(l){ if (l.role === 'wide') l.role = ''; });
+      bestLens.role = 'wide'; bestLens.wideK = Math.round(bestK * 100) / 100;
+      try {
+        localStorage.setItem(CAM_MAP_KEY, JSON.stringify({ key: key, wideId: bestLens.id, k: bestLens.wideK }));
+      } catch (e){}
+      return true;
+    } finally {
+      /* 标定结束：玩家原本在出画面 → 把同一颗镜头接回来（0.5× 成功的话，
+         setCamZoom 的回调会紧接着再切到刚标定出的广角） */
+      if (wasLive && camLenses[prevIdx]){
+        try { await camOpenStream(camLenses[prevIdx].id); } catch (e){}
+        try { camApplyFit(); } catch (e){}
+      }
     }
-    if (!bestLens) return false;
-    camLenses.forEach(function(l){ if (l.role === 'wide') l.role = ''; });
-    bestLens.role = 'wide'; bestLens.wideK = Math.round(bestK * 100) / 100;
-    try {
-      localStorage.setItem(CAM_MAP_KEY, JSON.stringify({ key: key, wideId: bestLens.id, k: bestLens.wideK }));
-    } catch (e){}
-    return true;
   })();
   try { return await _camCalibrating; }
   finally {
@@ -9697,6 +9732,13 @@ function seasonFocusChar(id){
     /* 20261112 修串号：宿主每次打开四季层都会补发这条（只带角色 id）。
        season-init 一辈子只发一次，靠它切角色必然串到上一次进去的那个人。 */
     if (d.type === 'season-focus'){
+      _seasonPageHidden = false;
+      /* 20261201：先补算、再判死。
+         玩家可能十来天没打开过四季，一进来如果先画星球（drawPlanetFrame → tickGrow）
+         就会把「好久没浇」的株先判成枯死，死了再也浇不活。
+         所以进页面第一件事是把漏掉的照料/留言补算回来，再切角色重绘。 */
+      try { if (typeof careCatchUp === 'function') careCatchUp(); } catch(e){}
+      try { if (typeof nxCatchUp === 'function') nxCatchUp(); } catch(e){}
       try { seasonFocusChar(d.charId); } catch(e){}
       return;
     }
@@ -9762,6 +9804,8 @@ function seasonFocusChar(id){
        这里绝不传 park：停靠是给「在四季里从相机页退回照片墙」用的，
        人都离开四季了还让摄像头亮 30 秒，纯属耗电。 */
     if (d.type === 'season-hide'){
+      /* 20261201：层被隐藏了（玩家回到聊天页）→ 之后发生的邀请改发聊天卡 */
+      _seasonPageHidden = true;
       try { if (typeof stopCam === 'function') stopCam(); } catch(e){}
     }
     /* 20261113b：主项目「开发者模式 · 四季照料」命令 → 在这里执行一次照料 */
@@ -11733,6 +11777,18 @@ const SEASON_RULES = {
        · 一整轮（5~7 天）完全撒手，正好走到枯死 → 这就是枯亡星该有的分量。 */
   dryWarnDays: 3,       /* 3 天没浇水：叶子开始黄（只是提醒，还能长） */
   dryDeadDays: 7,       /* 7 天没浇水：枯死（dead=true，进度冻住，只能铲掉重种） */
+
+  /* ---- 降雨（20261201 用户定案）----
+     原话：「这个星球上他要偶尔下雨啊，要不玩家好多天没过来，回去一看全死了」
+           「下雨的情况下就不需要玩家和角色再手动浇水了」
+           「下雨也加成长进度」
+     ⇒ 雨是「自动浇过水」，所以缺水计时从雨停那一刻重新起算；
+       长成的株从此不会因为缺水枯死（见 tickGrow 的 matured 分支）。 */
+  rainGapMinH: 6,       /* 两场雨之间至少隔 6 小时 */
+  rainGapMaxH: 18,      /* 最多隔 18 小时 → 平均一天一场多一点 */
+  rainDurMinH: 1.5,     /* 一场雨下 1.5~4 小时 */
+  rainDurMaxH: 4,
+  rainGrowRate: 1.2,    /* 雨期每 1 小时折 0.05 游戏天成长（比后台流逝的 0.6 倍更快） */
 
   /* ---- 阶段 ---- */
   stageMin: 5,          /* 一株植物最少 5 个生长阶段 */
@@ -14623,6 +14679,30 @@ function drawPlanetFrame(){
     drawPlantForm(g, pr.x, pr.y + dy, k, pr.nx*0.60, pl.form, plCols(pl), 0.58 + 0.55*pr.k, pl, true);
     if (pop > 0) drawHitRing(g, pr.x, pr.y - 3, pop);
   }
+  /* 20261201：正在下雨 → 画一层雨丝（雨停自动消失） */
+  try { drawRainOverlay(g, now); } catch(e){}
+}
+
+/* 雨丝：像素风斜线，位置由稳定散列决定、随时间往下走；
+   不加任何 DOM、不占事件，drawPlanetFrame 每 110ms 重画一次天然就成了动画。 */
+function drawRainOverlay(g, now){
+  const r = rainAt(now);
+  if (!r.on) return;
+  const W = PL_W, N = 44, tt = now / 60;
+  g.save();
+  g.strokeStyle = 'rgba(196,224,240,0.40)';
+  g.lineWidth = 1;
+  for (let i = 0; i < N; i++){
+    const h1 = _rainHash(i * 1.37 + 0.11);
+    const h2 = _rainHash(i * 2.71 + 5.3);
+    const x = (h1 * W + tt * 0.35) % W;
+    const y = (h2 * W + tt * 5.5) % W;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x - 2, y + 7);
+    g.stroke();
+  }
+  g.restore();
 }
 
 /* 20261112：老档「按角色归池」—— 「每个角色一颗星球」的前提
@@ -14847,6 +14927,81 @@ function lastWaterAtOf(pl){
   }
   return pl.t0 || 0;
 }
+/* ============================================================
+   降雨（20261201 用户定案）
+   ------------------------------------------------------------
+   玩家原话：「这个星球上，他要偶尔下雨啊，要不玩家可能好多天没过来，
+            突然间回去一看全死了」「下雨的情况下，就不需要玩家和角色再手动浇水了」
+            「下雨也加成长进度」
+   ⇒ 天气做成一条**可以往回推算**的确定性时间线：只要给出一个时间戳，
+     就能算出「那一刻下没下雨、上一场雨是什么时候停的」。
+     好处：App 关十天、进程被杀、换壳重进，算出来的天气完全一致，
+           存档里一个新字段都不用加（老档无痛）。
+   ⇒ 效果：
+      ① 雨期内活株视为浇过水 → 缺水计时从「雨停那一刻」重新起算（见 dryDaysOf）；
+      ② 雨停后按雨时长补一点成长进度（见 tickGrow 的 rainCredit）；
+      ③ 长成的株不再因为缺水枯死（tickGrow 的 matured 分支）。
+   ★ 参数都在 SEASON_RULES.rain* 里，别在函数里写死数字。
+   ============================================================ */
+const RAIN_EPOCH = Date.UTC(2026, 0, 1);   /* 天气时间线起点（固定；改了等于换一条天气线） */
+function _rainHash(n){
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+/* 第 k 场雨：距上一场停多久（gapMs）+ 下多久（durMs） */
+function _rainCycle(k){
+  const gapH = SEASON_RULES.rainGapMinH +
+    _rainHash(k * 2.13) * (SEASON_RULES.rainGapMaxH - SEASON_RULES.rainGapMinH);
+  const durH = SEASON_RULES.rainDurMinH +
+    _rainHash(k * 2.13 + 1.7) * (SEASON_RULES.rainDurMaxH - SEASON_RULES.rainDurMinH);
+  return { gapMs: gapH * 3600000, durMs: durH * 3600000 };
+}
+/* 时刻 t 的天气：
+   on          此刻是否在下雨
+   startAt/endAt 这一场雨的起止（没在下雨时为 0）
+   lastStartAt/lastEndAt 最近一场**已经下完**的雨（用来折算成长） */
+let _rainMemoT = 0, _rainMemoV = null;
+function rainAt(t){
+  const live = (t === undefined || t === null);        /* 不传参 = 问「现在」→ 走缓存 */
+  const now = live ? Date.now() : Number(t);
+  if (live && _rainMemoV && (now - _rainMemoT) < 30000) return _rainMemoV;
+  let cursor = RAIN_EPOCH;
+  let lastS = 0, lastE = 0, curS = 0, curE = 0;
+  for (let k = 0; k < 4000; k++){
+    const c = _rainCycle(k);
+    const start = cursor + c.gapMs;
+    if (start > now) break;                 /* 这场还没开始 */
+    const end = start + c.durMs;
+    if (now < end){ curS = start; curE = end; break; }
+    lastS = start; lastE = end;
+    cursor = end;
+  }
+  const v = {
+    on: !!curS,
+    startAt: Math.round(curS), endAt: Math.round(curE),
+    lastStartAt: Math.round(lastS), lastEndAt: Math.round(lastE),
+    _calcAt: now
+  };
+  if (live){ _rainMemoT = now; _rainMemoV = v; }
+  return v;
+}
+/* 雨停之后补成长：只补「这一场真的在下」的那几个小时，两场之间的空档不补。
+   pl._rainSeen 记到哪一场雨已经折过，重复调用不会重复加。 */
+function rainCredit(pl, now){
+  if (!pl) return 0;
+  const r = rainAt(now || Date.now());
+  if (!r.lastEndAt) return 0;
+  const seen = pl._rainSeen || 0;
+  if (r.lastEndAt <= seen) return 0;
+  const from = Math.max(seen, r.lastStartAt, pl.t0 || 0);
+  const span = Math.max(0, r.lastEndAt - from);
+  pl._rainSeen = r.lastEndAt;
+  if (!span || pl.dead) return 0;
+  const add = span / 86400000 * (SEASON_RULES.rainGrowRate || 1.2);
+  pl.bonusDays = (pl.bonusDays || 0) + add;
+  return add;
+}
+
 /* 已经多少「天」没浇水。
    ★ 用户原话（20261108）★
      「20 分钟没浇水是不是有点太快了，虽然说它后台是会生长的对吧，20 分钟没有浇水
@@ -14859,7 +15014,12 @@ function lastWaterAtOf(pl){
 function dryDaysOf(pl, now){
   if (!pl) return 0;
   const t = now || Date.now();
-  const last = lastWaterAtOf(pl) || pl.t0 || t;
+  /* 20261201：下雨也算浇过水 —— 正在下雨就是 0 天；
+     雨停之后，从「雨停那一刻」重新起算，不用等玩家/角色来浇。 */
+  const r = rainAt(t);
+  if (r.on) return 0;
+  const base = lastWaterAtOf(pl) || pl.t0 || t;
+  const last = Math.max(base, r.lastEndAt || 0);
   return Math.max(0, (t - last) / 86400000);
 }
 function growOf(pl, now){
@@ -14979,22 +15139,31 @@ function tickGrow(){
       if (burnRecoverCheck(pl, now)) needRender = true;
     }
     if (pl.burned || pl.dead) continue;
+    /* 20261201：雨停之后补一点成长（只补真在下雨的那几个小时，
+       两场雨之间的空档不补；同一场雨只折一次，靠 pl._rainSeen 去重） */
+    try { if (rainCredit(pl, now) > 0) needRender = true; } catch(e){}
     /* 缺水两段：先叶黄（dry=1，只是提醒，照常长），再枯死（dry=2，冻住）
        —— 20261108 用户定案：「枯亡星不是烧苗，是没浇水枯死」。
           pl.dry 只做界面提示，不参与任何加成/减成，别让「忘了浇」变成隐形惩罚。 */
     const dd = dryDaysOf(pl, now);
+    const matured = growOf(pl, now) >= 100;
     pl.dry = (dd >= SEASON_RULES.dryDeadDays) ? 2 : (dd >= SEASON_RULES.dryWarnDays) ? 1 : 0;
+    /* ★ 20261201 用户定案 A：长成的株不再渴死。
+       以前「角色只照料 grow<100 的株」，长满后没人浇，第十天左右整片枯死 ——
+       这就是玩家说的「整整十天没浇过一次水，回来全死了」。
+       长成之后只保留缺水提示（叶子发黄），不再判死。 */
+    if (matured) pl.dry = Math.min(pl.dry, 1);
     if (pl.dry === 2){
       pl.grow = growOf(pl, now);          /* 先把死前那一刻的进度定格 */
       pl.dead = true;
       if (!pl.acts) pl.acts = [];
       pl.acts.push({ t: now, k: '枯死', by: '—' });
-      died.push(pl.name);
+      died.push({ id: pl.id, name: pl.name });
       needRender = true;
       continue;
     }
     if (pl.dry === 0) pl._dryWarned = false;       /* 浇过水就重新挂上提醒 */
-    if (pl.dry === 1 && !pl._dryWarned){ pl._dryWarned = true; dried.push(pl.name); }
+    if (pl.dry === 1 && !pl._dryWarned){ pl._dryWarned = true; dried.push({ id: pl.id, name: pl.name }); }
     if ((pl.grow || 0) >= 100) continue;
     pl.grow = growOf(pl, now);
   }
@@ -15018,6 +15187,53 @@ function tickGrow(){
             '别急着铲 —— 这一片要是都留着，也许能凝出点别的东西');
     } catch(e){}
   }, 0);
+  /* 20261201：除了页面内 toast，还要把这事**发到聊天框**（用户明确要求）。
+     同一刻有多株 → 合成一张卡，不逐条刷屏；每株每天最多提醒一次。 */
+  if (dried.length || died.length){
+    try { postPlantAlert(dried, died); } catch(e){}
+  }
+}
+
+/* ============================================================
+   缺水 / 枯死 → 发一张卡到聊天框（20261201 用户定案）
+   ------------------------------------------------------------
+   玩家原话：「植物缺水、植物枯死这种异常状态，你需要发到聊天框里啊，
+             提醒你的植物快要枯死了，让玩家去把植物给浇水」
+             「如果同一天同一时刻有多株的话，就几株一起发一个卡片式的消息」
+   ⇒ 合并规则：这一次检测到几株就列几株，一条消息说完；
+   ⇒ 去重：每株「缺水」每天最多一条（pl._dryAlertDay），
+           「枯死」一辈子只发一条（pl._deadAlertDay 记日期即可，死了不会再变）。
+   ⇒ 通道：postMessage 给宿主 → 宿主 _seasonOnEvent 落库成聊天卡。
+     宿主不在（单开 demo）时静默跳过。
+   ============================================================ */
+function postPlantAlert(dried, died){
+  if (!(window.parent && window.parent !== window)) return;
+  const cid = (typeof PLANET !== 'undefined' && (PLANET.viewId || PLANET.ownerId)) || '';
+  if (!cid) return;
+  const day = (typeof dayStrOf === 'function') ? dayStrOf(Date.now()) : '';
+  const pick = function(list, key){
+    const out = [];
+    (list || []).forEach(function(o){
+      const pl = (PLANET.plants || []).filter(function(x){ return x && x.id === o.id; })[0];
+      if (!pl) return;
+      if (pl[key] === day) return;            /* 今天已经提醒过这一株 */
+      pl[key] = day;
+      out.push(o.name);
+    });
+    return out;
+  };
+  const dryN = pick(dried, '_dryAlertDay');
+  const deadN = pick(died, '_deadAlertDay');
+  if (!dryN.length && !deadN.length) return;
+  try {
+    window.parent.postMessage({
+      type: 'season-event', kind: 'plant-alert',
+      charId: cid, charName: PLANET.owner || 'TA',
+      dry: dryN, dead: deadN, at: Date.now()
+    }, '*');
+  } catch(e){}
+  /* 去重标记要落盘，否则杀进程重进会把同一天的事再发一遍 */
+  try { seasonSave(); } catch(e){}
 }
 
 /* ---- 验收用：模拟「忘了浇水 N 天」 ----
@@ -15822,7 +16038,6 @@ function startCare(){
 
 function startPlanet(){
   buildPlanet();
-  plWarm = true;
   /* 20261112：plants 必须就是当前角色的池（换角色由 switchPlanetChar 负责），
      这里只做一次同步；viewId 为空时别生成空键池 */
   if (PLANET.viewId) PLANET.pool[PLANET.viewId] = PLANET.plants;
@@ -15831,6 +16046,10 @@ function startPlanet(){
      否则一进来就是「今天全空」，玩家要等好几个 30~90 分钟才看到 TA 动一次。 */
   try { careCatchUp(); } catch(e){}
   try { nxCatchUp(); } catch(e){}
+  /* ★ 20261201：plWarm 必须放在补算之后 —— 它一置 true，任何一次
+     drawPlanetFrame（含补算里 afterCareRender 触发的重绘）都会跑 tickGrow 判死。
+     以前先置 true，等于「还没补算就先判死」，十来天没上线的株直接被处死。 */
+  plWarm = true;
   startCare();
   startCharLife();
   startLoveLine();          /* 爱意邀请：独立的一条固定间隔线（20261112 用户定案） */
@@ -17316,6 +17535,10 @@ function loveYes(){
    只在「今天角色这份爱意还没浇、且没烧苗」的植株里挑，
    所以不会出现「对着烧苗的株还在喊你一起浇」这种矛盾。 */
 let loveInvCD = 0;
+/* 20261201：玩家现在是否**看得见**四季页。
+   宿主 closeSeasonLayer 只是把层隐藏（iframe 一直活着），所以「iframe 还开着」
+   不等于「玩家在四季页」。邀请卡要不要发到聊天框，靠这个标记判。 */
+let _seasonPageHidden = false;
 function maybeCharInvite(force){
   if (!PLANET.plants.length) return;
   if (Date.now() - loveInvCD < 25000) return;
@@ -17330,11 +17553,25 @@ function maybeCharInvite(force){
   const inv = { id:'iv' + Date.now(), plantId: pl.id, byId: pl.byId || PLANET.ownerId, at: Date.now() };
   PLANET.invites.push(inv);
   loveInvCD = Date.now();
+  const askTxt = lovePick(LOVE_ASK).replace('{n}', pl.name);
   /* 就算玩家这会儿没点开，留言里也留一条，回头还能看见 TA 找过你 */
-  try {
-    nxPush(inv.byId, 'love', lovePick(LOVE_ASK).replace('{n}', pl.name), { plantId: pl.id });
-  } catch(e){}
-  setTimeout(() => { if (curView === 'vPlanet') openLoveInvite(inv); }, 900);
+  try { nxPush(inv.byId, 'love', askTxt, { plantId: pl.id }); } catch(e){}
+  /* 20261201：玩家不在四季页（在聊天页 / 把四季关掉了）→ 把这次邀请发成聊天卡。
+     用户原话：「角色也有可能会发也有可能不会发，随到固定间隔的时候才发，
+               会发的时候才会发到聊天框里」——
+     掷骰在 startLoveLine 已做过（loveInviteSkip），走到这里就是要发。 */
+  if (_seasonPageHidden || curView !== 'vPlanet'){
+    try {
+      window.parent.postMessage({
+        type: 'season-event', kind: 'love-invite',
+        charId: inv.byId, charName: PLANET.owner || 'TA',
+        plantId: pl.id, text: askTxt, at: Date.now()
+      }, '*');
+    } catch(e){}
+  }
+  setTimeout(() => {
+    if (curView === 'vPlanet' && !_seasonPageHidden) openLoveInvite(inv);
+  }, 900);
 }
 
 /* ============================================================
@@ -17695,7 +17932,16 @@ function cullPlant(){
     return;
   }
   cullArm = 0;
-  PLANET.plants = PLANET.plants.filter(x => x !== pl);
+  /* ★ 20261201 修「枯死的株铲不掉」：
+     以前是 PLANET.plants = PLANET.plants.filter(...) —— 生成了一个**新数组**，
+     但 PLANET.pool[当前角色] 还指着铲之前那个旧数组。
+     紧接着 seasonSave() → enforcePlanetIsolation()「先吃 pool、再吃 plants」，
+     被铲的那株还躺在 pool 里 → 又被装回 PLANET.plants，看起来就是「铲了还在」。
+     ⇒ 改成原地删（数组引用不变，pool 自动跟着删），并显式同步一次池子。 */
+  const _ci = PLANET.plants.indexOf(pl);
+  if (_ci >= 0) PLANET.plants.splice(_ci, 1);
+  else PLANET.plants = PLANET.plants.filter(x => x.id !== pl.id);
+  if (PLANET.viewId) PLANET.pool[PLANET.viewId] = PLANET.plants;
   try { seasonSave(); } catch(e){}
   /* 种子返还：植株已经不在 PLANET.plants 里了，seedPool() 不再把它算进 usedSeed，
      这颗书签（仍处于「已送给该角色」状态）就会重新出现在种子库。

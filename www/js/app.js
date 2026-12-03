@@ -2430,6 +2430,7 @@ async function renderChatList() {
       else if (lastMsg.type === 'share') brief = speakerName + '：[朋友圈分享]';
       else if (lastMsg.type === 'music') brief = speakerName + '：[一起听歌]';
       else if (lastMsg.type === 'seasonlove') brief = speakerName + '：[四季邀请]';
+      else if (lastMsg.type === 'seasonplant') brief = speakerName + '：[星球状况]';
       else if (lastMsg.type === 'poke') brief = '[戳一戳]';
       else if (lastMsg.type === 'survey') brief = speakerName + '：[问卷]';
       else if (lastMsg.type === 'grouppacket') brief = speakerName === '我' ? '你发了群红包' : speakerName + '：[群红包]';
@@ -2509,6 +2510,7 @@ async function renderChatList() {
       else if (lastMsg.type === 'share') brief = '[朋友圈分享]';
       else if (lastMsg.type === 'music') brief = '[一起听歌]';
       else if (lastMsg.type === 'seasonlove') brief = '[四季邀请]';
+      else if (lastMsg.type === 'seasonplant') brief = '[星球状况]';
       else if (lastMsg.type === 'survey') brief = lastMsg.from === 'me' ? '[发出的问卷]' : '[问卷]';
       else if (typeof lastMsg.content === 'string') brief = lastMsg.content;
       else brief = '[卡片消息]';
@@ -4758,6 +4760,29 @@ function msgBodyHtml(m, oneLine = false) {
         ${wc.img ? `<img src="${imgSrcAttr(wc.img, true)}" style="margin-top:6px;max-width:180px;max-height:130px;object-fit:cover;border-radius:10px;border:1px solid var(--border);">` : ''}
         ${preview ? `<div style="margin-top:6px;font-size:12.5px;color:var(--text-secondary);line-height:1.55;word-break:break-word;">${escapeHtml(preview)}${wc.text && wc.text.length > 120 ? '…' : ''}</div>` : ''}
         <div style="margin-top:6px;font-size:11px;color:var(--text-tertiary);">分享给你的一段设定</div>
+      </div>`;
+    }
+    case 'seasonplant': {
+      /* 20261201：四季植物异常提醒卡（缺水 / 枯死）。
+         用户要求：「同一天同一时刻有多株，就几株一起发一个卡片式的消息」——
+         所以这一张卡里可能列多株，点一下直接进四季去浇水。 */
+      const pa = m.content || {};
+      const dryN = Array.isArray(pa.dry) ? pa.dry : [];
+      const deadN = Array.isArray(pa.dead) ? pa.dead : [];
+      const rows = [];
+      if (deadN.length){
+        rows.push(`<div style="margin-top:6px;font-size:12.5px;color:var(--text-secondary);line-height:1.6;word-break:break-word;">
+          <b style="color:#c0392b;">枯死</b> · ${escapeHtml(deadN.join('、'))}</div>`);
+      }
+      if (dryN.length){
+        rows.push(`<div style="margin-top:6px;font-size:12.5px;color:var(--text-secondary);line-height:1.6;word-break:break-word;">
+          <b style="color:#b8860b;">缺水</b> · ${escapeHtml(dryN.join('、'))}</div>`);
+      }
+      return `<div class="msg-card msg-season-plant-card" data-season-open="${escapeHtml(m.charId || '')}" style="cursor:pointer;">
+        <span class="msg-card-tag"><i data-icon="sprout" data-size="16"></i> 四季 · 星球状况</span>
+        <div style="margin-top:8px;font-size:14px;font-weight:600;line-height:1.5;">${escapeHtml(pa.name || 'TA')} 的星球上有植物需要你</div>
+        ${rows.join('')}
+        <div style="margin-top:8px;font-size:11.5px;color:var(--text-tertiary);">点一下，去星球上浇水</div>
       </div>`;
     }
     case 'seasonlove': {
@@ -7993,6 +8018,63 @@ function charCardPools(c) {
     mottos: applyWordBan(rawMottos.filter(t => !junk(t))),
   };
 }
+/* ============================================================
+   20261128（玩家定案）：角色自主「隐藏事件」—— 独立于主动消息的主动互动
+   ------------------------------------------------------------
+   涉及两件事：
+     ① 角色申请改自己的聊天数值（self-adjust.js → bmSelfAdjustMaybe）
+     ② 角色把字卡移进自己的禁词（card-delete.js → bmCardDeleteMaybe）
+
+   玩家原话（20261128）：
+     「它们应该是角色可以主动开始的行为，而不是靠我发消息的行为……是主动的互动。」
+     「要让他不影响角色主动发消息的情况下，让他能够完成。」
+     「触发概率是不变的，依旧是可能发也可能不发……不会有这个可能触发可能不触发的情况。」
+
+   20261128b（玩家定案，再改）：**纯概率，没有任何时间闸门**。
+   玩家原话：「有没有可能纯随机触发概率，不要给它加每小时或是每 15 秒的限制，
+             就是纯触发概率，概率性行为。」
+
+   所以这里的规则是：
+     · **每一次心跳都掷**：不存「下次可掷时刻」，不读也不写任何时间基准；
+       15 秒 tick 是唯一节拍，掷不中就等下一次 tick 再掷，掷中就立刻做；
+     · **概率恒定**：改数值 3%（self-adjust.js SA_CHANCE）、移禁词 2%（card-delete.js CD_CHANCE），
+       都是「每次掷骰」的独立概率，与间隔长短、历史命中次数无关；
+     · **不做二次投币**：抽中即执行，不会出现「抽中了却这次算了」；
+     · **无冷却**：命中后不排任何「歇多久」，下一次心跳照样可以再中；
+     · **两件事各自按概率掷骰**：先掷改数值 (3%)，没中再掷移禁词 (2%)；
+       同一轮最多只出一张卡 —— 改数值命中后就不再问移禁词，避免一下收到两张；
+     · **独立于主动消息**：不读也不写 _lastProactive / _proactiveRandUntil / _proactiveRetryAt，
+       绝不推迟、吞掉、或额外触发任何一条「主动发消息」；调用点位于主动消息块之后；
+     · **命中后单独出卡，不吞任何消息**：卡片由两个模块自己投递进聊天流，主动消息该发照发。
+
+   ⚠ 频率量级（务必知情）：15 秒一 tick ≈ 每角色每天 1440~5760 次掷骰，
+     改数值 3% + 移禁词 2% ≈ 每角色每天数十次命中。嫌密就改这两个常量：
+     self-adjust.js SA_CHANCE / card-delete.js CD_CHANCE（改小一个数即可）。
+   ============================================================ */
+/* 20261128b：不再保留任何跨 tick 状态（旧的 hiddenEvtNext「下次可掷时刻」已废弃）。
+   kv 里若残留该键，已无人读取，不需要迁移。 */
+
+/* 单角色的一次掷骰：命中返回 true。
+   没有任何时间判断 —— 每次心跳调用就掷一次，抽中即做、抽不中等下次，纯概率。
+   同一轮最多出一张卡：先问改数值（3%），命中就不再问移禁词（2%）。 */
+async function _bmHiddenEventTick(c) {
+  if (!c || !c.id) return false;
+  let hitType = '';
+  try {
+    if (typeof bmSelfAdjustMaybe === 'function') {
+      const r = await _withStepTimeout(bmSelfAdjustMaybe(c.id), 8000, 'hidden_selfadjust');
+      if (r) { hitType = 'sa'; bmDiag('hidden_evt_selfadjust', { charId: c.id }); }
+    }
+  } catch (e) {}
+  try {
+    if (!hitType && typeof bmCardDeleteMaybe === 'function') {
+      const r2 = await _withStepTimeout(bmCardDeleteMaybe(c.id), 8000, 'hidden_carddelete');
+      if (r2) { hitType = 'cd'; bmDiag('hidden_evt_carddelete', { charId: c.id }); }
+    }
+  } catch (e) {}
+  return !!hitType;
+}
+
 /* 20261009：主动扫描统一入口（带并发锁）——前台 15s 与后台 60s fallback 都经由它进入 __proactiveScan。
    修复「双停摆」：原前台 15s 用 bmIsBg() return、后台 60s 用 !bmIsBg() return，状态错乱时两个互补 return
    同时成立 → 扫描完全停摆。现统一入口只做「并发去重」，不再用 bmIsBg 互斥；到点落库+通知由
@@ -8185,6 +8267,11 @@ async function __proactiveScan() {
           // 超频已从主动消息分离，固定在 15 秒 tick 每访客独立计时；此处不再触发
         }
       }
+
+      /* —— 角色自主「隐藏事件」：独立掷骰（20261128，规则见 _bmHiddenEventTick 上方注释）——
+         刻意放在「主动发消息」块之后：该发的主动消息已经处理完，这里只额外掷一次骰，
+         既不读也不写主动消息的任何计时基准，绝不推迟/吞掉/额外触发主动消息。 */
+      try { await _bmHiddenEventTick(c); } catch (e) {}
 
       // —— 表情包主动发（20261005dy：改为「独立消息 + 随机区间」，替代原先「回复后 12% 追加」的过低保率）。
       //     跟随「主动发消息」开关（proactive），只对开了主动消息的角色生效；
@@ -8638,20 +8725,11 @@ async function _doAnnivCelebration(c, annivList) {
     }
   } catch (e) {}
 
-  // —— 20261108：四季「TA 自己把种子种下去」的后台调度 ——
-  //     四季数据在 iframe 的 localStorage 里，主项目读不到；这里每次主动扫描（前台 15s /
-  //     后台 60s）给四季 iframe 发一个 season-tick，让 iframe 内部 taSeedTick() 结算到点的
-  //     taPlanAt（TA 自己种种子）。这样即使玩家不在四季页面、四季层没开，TA 也会按时种下；
-  //     iframe 种下后会回发 season-taplant，主项目据此弹通知。彻底关掉 App 进程仍不种（
-  //     需原生 Service，属后续工程），但「前台/后台回来」这一最痛的场景已覆盖。
-  try {
-    const _seasonFrame = document.getElementById('season-frame');
-    if (_seasonFrame && _seasonFrame.contentWindow) {
-      _seasonFrame.contentWindow.postMessage({ type: 'season-tick' }, '*');
-    }
-  } catch (e) {}
-  // 20261109：四季后台结算（生长按真实时间 / 角色后台照料 / 三类通知）
-  try { await _seasonBgTick(); } catch (e) {}
+  // —— 20261108 四季后台调度：★ 20261201 从这里整段搬走了 ——
+  //   原因：本函数只在「纪念日当天 + 该角色是 AI 模式」才会被调用，字卡模式下永远走不到，
+  //   于是四季的照料 / 留言 / 原生闹钟 / 爱意邀请全部停摆（玩家实测「整整十天没人浇水」）。
+  //   现在由 _seasonSoloStart() 那条**完全独立的心跳**负责（见 _seasonBgTick 下方），
+  //   与主动消息扫描彻底隔离 —— 绝不在这里 await 任何四季的活儿，避免再次拖慢主动消息。
 }
 
 /* 角色向玩家转账（char_to_me，待领取）：从访客钱包真扣款，玩家可在卡片内领取或退回
@@ -14780,7 +14858,7 @@ function openSeasonLayer(cid) {
                     frame.contentWindow.document.body.children.length > 0);
   } catch (e) { frameAlive = false; }
   if (frame && (!_seasonFrameLoaded || !frameAlive)) {
-    frame.src = 'season/index.html?v=20261123f';   // 加缓存戳：四季页改动后光清 app.js 的缓存不够
+    frame.src = 'season/index.html?v=20261201a';   // 加缓存戳：四季页改动后光清 app.js 的缓存不够
     _seasonFrameLoaded = true;
   }
   layer.classList.add('show');
@@ -15953,15 +16031,22 @@ async function _seasonBgTick() {
       /* 什么也不做，直接去留言那一段 */
     } else if (!st.lastLoveAt) {
       st.lastLoveAt = now; dirty = true;
-    } else if ((now - st.lastLoveAt) > _SEASON_BG.loveGapMs && Math.random() < 0.5) {
+    } else if ((now - st.lastLoveAt) > _SEASON_BG.loveGapMs) {
+      /* ★ 20261201：到点只掷一次骰子。
+         原写法「没掷中就不更新 lastLoveAt」，配上 15 秒一次的高频扫描看不出来；
+         心跳改成低频（到点才醒 / 15 分钟兜底）后，会在到点后的每一次醒来反复补掷，
+         等于「到点后半小时内几乎必发」，和玩家定的「到点掷一次，没中就等下一轮」不符。
+         ⇒ 到点先落 lastLoveAt（中不中都落），再决定这一次发不发。 */
       st.lastLoveAt = now;
-      st.lovePending = st.lovePending + 1;
-      (pending[cid] = pending[cid] || []).push({ kind: 'love', at: now });
-      notices.push({ kind: 'love', charId: cid, title: '四季 · TA 想找你',
-        body: name + ' 想邀请你一起照料植物' });
-      // 玩家不在四季页 → 同时往聊天流发一张邀请卡（点开直接进四季）
-      try { _seasonSendLoveCard(cid, name, ''); } catch (e) {}
       dirty = true;
+      if (Math.random() < 0.5) {
+        st.lovePending = st.lovePending + 1;
+        (pending[cid] = pending[cid] || []).push({ kind: 'love', at: now });
+        notices.push({ kind: 'love', charId: cid, title: '四季 · TA 想找你',
+          body: name + ' 想邀请你一起照料植物' });
+        // 玩家不在四季页 → 同时往聊天流发一张邀请卡（点开直接进四季）
+        try { _seasonSendLoveCard(cid, name, ''); } catch (e) {}
+      }
     }
 
     /* ③-5 留言线：角色自己留一句 —— 和照料并列，进后台 tick 就补
@@ -16042,6 +16127,121 @@ async function _seasonBgTick() {
   }
 }
 
+/* ============================================================================
+   ★ 20261201：四季「独立心跳」——与主界面主动消息扫描完全隔离的一条线
+   ----------------------------------------------------------------------------
+   玩家明确要求（20261201）：
+     1. 四季必须是**单独一条心跳**，绝不挂在主动消息扫描 / 消息通知 / 主动互动那条线上。
+        历史上的做法是在主动扫描队列里 `await _seasonBgTick()`，而它要读写几百 KB 的存档
+        + 排原生闹钟，等于把整条队按在暂停键上 → 主动消息迟到甚至整轮跳过（玩家亲测）。
+     2. 省电：只在「到点」才醒；醒来时把欠下的每一跳按真实时间戳补齐（carePump 自愈式），
+        所以醒得稀一点完全不影响记录的真实性，只影响「多久之后能看见」。
+     3. 兜底：万一 setTimeout 链被系统吃掉（冻后台 / 内存回收），还有一条 15 分钟的低频兜底。
+
+   它只碰三样东西：四季自己的存档 bmSeasonSave、四季 iframe（活着就通知它自己结算）、
+   原生闹钟排程（_seasonArmAll）。绝不调用主动消息 / 通知 / 主动互动的任何逻辑。
+   ============================================================================ */
+let _seasonSoloTimer = null;       // 到点唤醒的定时器
+let _seasonSoloBusy = false;       // 重入锁：上一次没跑完，不许开第二次
+let _seasonSoloLast = 0;           // 上次真正结算的时间（兜底判重用）
+let _seasonSoloFallback = null;    // 15 分钟兜底 interval
+let _seasonSoloStarted = false;    // 幂等标记：整条线只启动一次
+const SEASON_SOLO_FALLBACK_MS = 15 * 60000;   // 兜底轮询：15 分钟
+const SEASON_SOLO_MIN_MS = 60 * 1000;         // 最短睡眠：1 分钟（防疯狂重排）
+const SEASON_SOLO_BOOT_MS = 30 * 1000;        // 启动后延迟 30 秒首跑（避开启动高峰）
+
+/* 读存档里「最近的一个到点时间」（照料 / 留言两条线取更早的那个）。
+   只读不改；解析失败一律当作「没有计划」，交给兜底轮询慢慢纠正。 */
+function _seasonSoloNextAt(){
+  let raw = null;
+  try { raw = localStorage.getItem('bmSeasonSave'); } catch (e) { return 0; }
+  if (!raw) return 0;
+  let doc = null;
+  try { doc = JSON.parse(raw); } catch (e) { return 0; }
+  const planet = doc && doc.planet;
+  if (!planet) return 0;
+  let earliest = 0;
+  [planet.careNextAtBy || {}, planet.noteNextAtBy || {}].forEach(function (by) {
+    Object.keys(by).forEach(function (k) {
+      const t = Number(by[k]) || 0;
+      if (t > 0 && (!earliest || t < earliest)) earliest = t;
+    });
+  });
+  return earliest;
+}
+
+/* 排下一次唤醒：到点就排到那一刻；离得远最多睡 15 分钟再回来看一眼。 */
+function _seasonSoloArm(){
+  try {
+    if (_seasonSoloTimer) { clearTimeout(_seasonSoloTimer); _seasonSoloTimer = null; }
+    const now = Date.now();
+    const next = _seasonSoloNextAt();
+    let wait = SEASON_SOLO_FALLBACK_MS;
+    if (next > now) wait = Math.min(next - now + 1500, SEASON_SOLO_FALLBACK_MS);
+    if (wait < SEASON_SOLO_MIN_MS) wait = SEASON_SOLO_MIN_MS;
+    _seasonSoloTimer = setTimeout(function () {
+      _seasonSoloTimer = null;
+      _seasonSoloRun('timer');
+    }, wait);
+  } catch (e) {}
+}
+
+/* 真正跑一次：四季页开着 → 通知它自己结算；没开着 → 宿主自己算。
+   整段吞错，永不外抛；跑完必定重排下一跳。 */
+async function _seasonSoloRun(from){
+  if (_seasonSoloBusy) return;                 // 上一次还没跑完 → 放弃这一次
+  _seasonSoloBusy = true;
+  try {
+    _seasonSoloLast = Date.now();
+    const f = document.getElementById('season-frame');
+    /* 四季页活着：它自己的 careTimer 会算，但页面可能刚醒 / 刚切回来，
+       补一个 tick 让它立刻把欠下的补掉（这条消息它本来就在收）。 */
+    if (f && f.contentWindow) {
+      try { f.contentWindow.postMessage({ type: 'season-tick' }, '*'); } catch (e) {}
+    }
+    /* iframe 活着时 _seasonBgTick 内部只排闹钟、不重复结算；没活着才由它自己算。 */
+    await _seasonBgTick();
+  } catch (e) {
+    /* 静默：四季出任何错都不许影响别的线 */
+  } finally {
+    _seasonSoloBusy = false;
+    _seasonSoloArm();
+  }
+}
+
+/* 启动：延迟 30 秒首跑 + 15 分钟兜底 + 回到前台时校正一次。幂等，只启一次。 */
+function _seasonSoloStart(){
+  try {
+    if (_seasonSoloStarted) return;
+    _seasonSoloStarted = true;
+    setTimeout(function () {
+      try { _seasonSoloRun('boot'); } catch (e) {}
+    }, SEASON_SOLO_BOOT_MS);
+    _seasonSoloFallback = setInterval(function () {
+      try {
+        if (_seasonSoloBusy) return;
+        if (Date.now() - _seasonSoloLast < 5 * 60000) return;   // 刚跑过就别重复
+        _seasonSoloRun('fallback');
+      } catch (e) {}
+    }, SEASON_SOLO_FALLBACK_MS);
+    /* 从后台切回前台 / 页面重新可见：立刻校正一次（系统可能把定时器冻住过） */
+    try {
+      document.addEventListener('visibilitychange', function () {
+        try { if (!document.hidden) _seasonSoloArm(); } catch (e) {}
+      });
+    } catch (e) {}
+    /* App 从后台恢复（Capacitor）也校正一次；没装插件时静默跳过 */
+    try {
+      const AP = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+      if (AP && AP.addListener) {
+        AP.addListener('resume', function () { try { _seasonSoloArm(); } catch (e) {} });
+      }
+    } catch (e) {}
+  } catch (e) {}
+}
+
+try { _seasonSoloStart(); } catch (e) {}
+
 /* 20261109：发一张「一起浇灌爱意」邀请卡到聊天流。
    角色在后台发起（玩家不在四季页）时才发；玩家正在四季里就用四季自己的邀请卡。 */
 async function _seasonSendLoveCard(cid, name, text) {
@@ -16062,13 +16262,38 @@ async function _seasonSendLoveCard(cid, name, text) {
     }
   } catch (e) {}
 }
-/* 点击卡片 → 打开四季（照常播开屏动画，不传 nosplash） */
+/* 20261201：植物异常提醒卡（缺水 / 枯死）。
+   四季那边已经按「每株每天一条」去重、并把同一时刻的几株合并成一串名字，
+   这里只负责落库 + 让聊天流立刻能看到（点卡片直接进四季浇水）。 */
+async function _seasonSendPlantCard(cid, d) {
+  try {
+    const c = (characters || []).find(x => x.id === cid);
+    if (!c) return;
+    const dry = Array.isArray(d.dry) ? d.dry.filter(Boolean) : [];
+    const dead = Array.isArray(d.dead) ? d.dead.filter(Boolean) : [];
+    if (!dry.length && !dead.length) return;
+    const msg = {
+      id: (typeof uid === 'function') ? uid('msg') : ('msg' + Date.now()),
+      charId: cid, from: 'them', type: 'seasonplant',
+      content: { name: c.name || 'TA', dry: dry, dead: dead, at: Date.now() },
+      time: Date.now(), read: false,
+    };
+    await idbPut('messages', msg);
+    if (document.body.dataset.view === 'chat' && currentCharId === cid) {
+      if (typeof appendMessage === 'function') appendMessage(msg);
+    } else if (typeof renderChatList === 'function') {
+      renderChatList();
+    }
+  } catch (e) {}
+}
+/* 点击卡片 → 打开四季（照常播开屏动画，不传 nosplash）
+   20261201：植物异常提醒卡用 data-season-open 走同一条入口 */
 document.addEventListener('click', function (ev) {
-  const el = ev.target && ev.target.closest ? ev.target.closest('[data-season-love]') : null;
+  const el = ev.target && ev.target.closest ? ev.target.closest('[data-season-love],[data-season-open]') : null;
   if (!el) return;
   ev.preventDefault();
   ev.stopPropagation();
-  const cid = el.getAttribute('data-season-love');
+  const cid = el.getAttribute('data-season-love') || el.getAttribute('data-season-open');
   if (cid && typeof openSeasonLayer === 'function') openSeasonLayer(cid);
 }, true);
 
@@ -16143,6 +16368,14 @@ function _seasonOnEvent(d) {
       _seasonMemo(cid, day + ' 玩家在我的星球上种下了「' + (d.name || '一株') + '」，这株是我们一起养的。');
     } else if (d.kind === 'star') {
       _seasonMemo(cid, day + ' 我们一起凝出了「' + (d.star || '一颗新星球') + '」这颗星球。');
+    } else if (d.kind === 'plant-alert') {
+      /* 20261201：植物缺水 / 枯死 → 发一张卡到聊天框。
+         这一步只做提醒，不写记忆宫殿（提醒不是回忆，别把记忆宫殿当通知栏）。 */
+      _seasonSendPlantCard(cid, d);
+    } else if (d.kind === 'love-invite') {
+      /* 20261201：玩家不在四季页时，角色「想邀请你一起浇灌爱意」→ 发成聊天卡。
+         四季那边已经掷过「这轮算了」的骰，走到这里就是要发。 */
+      _seasonSendLoveCard(cid, d.charName || who, d.text || '');
     }
   } catch (e) {}
 }
@@ -19478,19 +19711,18 @@ function showCardsModal() {
     `;
   } else if (tab === 'replies') {
     body = `
-      <div style="margin-bottom:16px;">
-        <div style="font-size:14px;font-weight:600;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;cursor:pointer;background:var(--bg-elevated-2);border:1px solid var(--border);border-radius:12px;padding:10px 12px;" data-fold-ungroup>
-          <span style="display:flex;align-items:center;gap:6px;">
-            ${batch ? `<span class="bg-check" data-folder-ungroup style="width:18px;height:18px;border-radius:6px;border:2px solid var(--text-tertiary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#141019;flex-shrink:0;"></span>` : ''}
-            <span style="color:var(--text-tertiary);font-size:12px;transition:transform .15s;">${window._ungroupCollapsed ? '▸' : '▾'}</span>
-            <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#8b8b94;"></span>
-            未分组字卡（${cards.customReplies.length}）
-          </span>
+      <div class="cr-card" style="--cr-color:#8b8b94;">
+        <div class="cr-head" data-fold-ungroup>
+          ${batch ? `<span class="bg-check" data-folder-ungroup style="width:18px;height:18px;border-radius:6px;border:2px solid var(--text-tertiary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#141019;flex-shrink:0;"></span>` : ''}
+          <span class="cr-arrow">${window._ungroupCollapsed ? '▸' : '▾'}</span>
+          <span class="cr-dot"></span>
+          <span class="cr-name">未分组字卡</span>
+          <span class="cr-count">${cards.customReplies.length}</span>
         </div>
-        <div style="display:${window._ungroupCollapsed ? 'none' : 'flex'};flex-wrap:wrap;gap:6px;padding:10px 4px;max-height:180px;overflow-y:auto;" id="cards-ungrouped">
+        <div class="cr-body scroll" style="display:${window._ungroupCollapsed ? 'none' : 'flex'};" id="cards-ungrouped">
           ${cards.customReplies.map((t, i) => batch
-            ? `<span class="badge" style="cursor:pointer;max-width:100%;" title="${escapeHtml(t)}" data-sel-ungroup="${i}">${escapeHtml(cardBrief(t))}</span>`
-            : `<span class="badge" style="cursor:pointer;max-width:100%;" title="${escapeHtml(t)} · 点击编辑" data-idx="${i}">${escapeHtml(cardBrief(t))}</span>`
+            ? `<span class="cr-chip" title="${escapeHtml(t)}" data-sel-ungroup="${i}">${escapeHtml(cardBrief(t))}</span>`
+            : `<span class="cr-chip" title="${escapeHtml(t)} · 点击编辑" data-idx="${i}">${escapeHtml(cardBrief(t))}</span>`
           ).join('') || '<span style="color:var(--text-tertiary);font-size:12px;">（空）</span>'}
         </div>
       </div>
@@ -19500,20 +19732,20 @@ function showCardsModal() {
         // 名字兜底：横线名/空名分组（导入包分隔行产物）显示"未命名分组"，不渲染横线
         const gName = (typeof g.name === 'string' && g.name.trim() && !isLineJunkText(g.name)) ? g.name : '未命名分组';
         return `
-        <div style="margin-bottom:16px;border:1px solid var(--border);border-radius:14px;overflow:hidden;">
-          <div style="font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:space-between;padding:11px 12px;cursor:pointer;background:var(--bg-elevated-2);" data-fold-group="${gi}">
-            <span style="display:flex;align-items:center;gap:6px;">
-              ${batch ? `<span class="bg-check" data-folder="${gi}" style="width:18px;height:18px;border-radius:6px;border:2px solid var(--text-tertiary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#141019;flex-shrink:0;cursor:pointer;"></span>` : ''}
-              <span style="color:var(--text-tertiary);font-size:12px;transition:transform .15s;">${collapsed ? '▸' : '▾'}</span>
-              <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${g.color};"></span>
-              ${escapeHtml(gName)}（${g.items.length}）${g.src === 'lyric' ? '<span style="font-size:11px;color:#7fb3c8;border:1px solid rgba(127,179,200,.45);border-radius:6px;padding:0 4px;margin-left:2px;">一起听歌采集</span>' : ''}${g.disabled ? '<span style="color:var(--danger);font-size:11px;">已禁用</span>' : ''}
-            </span>
-            ${batch ? '' : `<span class="badge" style="cursor:pointer;color:var(--danger);" data-delgroup="${gi}" title="删除分组">删</span>`}
+        <div class="cr-card" style="--cr-color:${g.color || '#8b8b94'};">
+          <div class="cr-head" data-fold-group="${gi}">
+            ${batch ? `<span class="bg-check" data-folder="${gi}" style="width:18px;height:18px;border-radius:6px;border:2px solid var(--text-tertiary);display:inline-flex;align-items:center;justify-content:center;font-size:12px;color:#141019;flex-shrink:0;cursor:pointer;"></span>` : ''}
+            <span class="cr-arrow">${collapsed ? '▸' : '▾'}</span>
+            <span class="cr-dot"></span>
+            <span class="cr-name">${escapeHtml(gName)}</span>
+            <span class="cr-count">${g.items.length}</span>
+            ${g.src === 'lyric' ? '<span style="font-size:11px;color:#7fb3c8;border:1px solid rgba(127,179,200,.45);border-radius:6px;padding:0 4px;">一起听歌采集</span>' : ''}${g.disabled ? '<span style="color:var(--danger);font-size:11px;">已禁用</span>' : ''}
+            ${batch ? '' : `<span class="badge" style="cursor:pointer;color:var(--danger);margin-left:auto;" data-delgroup="${gi}" title="删除分组">删</span>`}
           </div>
-          <div style="display:${collapsed ? 'none' : 'flex'};flex-wrap:wrap;gap:6px;padding:12px;">
+          <div class="cr-body" style="display:${collapsed ? 'none' : 'flex'};">
             ${g.items.length === 0 ? '<span style="color:var(--text-tertiary);font-size:12px;">（空分组）</span>' : g.items.map((t, ii) => batch
-              ? `<span class="badge" style="cursor:pointer;max-width:100%;" title="${escapeHtml(t)}" data-sel-group="${gi}" data-sel-i="${ii}">${escapeHtml(cardBrief(t))}</span>`
-              : `<span class="badge" style="cursor:pointer;max-width:100%;" title="${escapeHtml(t)} · 点击编辑" data-g="${gi}" data-i="${ii}">${escapeHtml(cardBrief(t))}</span>`
+              ? `<span class="cr-chip" title="${escapeHtml(t)}" data-sel-group="${gi}" data-sel-i="${ii}">${escapeHtml(cardBrief(t))}</span>`
+              : `<span class="cr-chip" title="${escapeHtml(t)} · 点击编辑" data-g="${gi}" data-i="${ii}">${escapeHtml(cardBrief(t))}</span>`
             ).join('')}
           </div>
         </div>`;
@@ -19642,7 +19874,7 @@ function showCardsModal() {
     <!-- 20261122：字卡库顶部「角色移进禁词的字卡」入口（7 天内清单，异步统计后填充） -->
     <div id="bm-cd-shelf-slot"></div>
 
-    ${tab === 'replies' ? `<div style="color:var(--text-secondary);font-size:13px;margin-bottom:14px;">共 ${total} 条字卡 · ${cards.customReplyGroups.length} 个分组${batch ? ' · <span style="color:var(--purple-soft);">批量模式：点击字卡勾选，可整组勾选或移动</span>' : ''}</div>` : ''}
+    ${tab === 'replies' ? `<div class="cr-stat"><span class="k">共 <b>${total}</b> 条字卡</span><span class="g">${cards.customReplyGroups.length} 个分组</span></div>${batch ? '<div class="cr-hint">批量模式：点击字卡勾选，可整组勾选或移动</div>' : ''}` : ''}
 
     ${body}
 
@@ -39231,29 +39463,13 @@ const _bmMeetPending = {};
 /* 给 scheduleCharReply / scheduleGroupReply 用：按当前模式决定回复内容。
    返回 { type:'card'|'ai', text }。AI 失败时返回 { type:'card', text, fallback:true }。 */
 async function generateCharReply(charId, opts = {}) {
-  /* 20261114：角色自调数值（隐藏卡）。
-     机制：回复字卡池里多一张看不见的「修改数值」卡，抽中就把这一条回复换成
-     「开场话 + 申请小卡」，由 self-adjust.js 接管后续（同意 → 改 → 结果卡 → 可撤回清单）。
-     这里只是一个前置判定：命中就直接返回，下面所有原有逻辑一行没动。
-     · 群聊不触发（currentGroupId 有值就跳过）
-     · 字卡模式 / AI 模式都走这里，所以两种模式手感一致
-     · 没有冷却时间，也没有「拒绝后锁死」 */
-  try {
-    if (typeof bmSelfAdjustMaybe === 'function' && !currentGroupId) {
-      const _sa = await bmSelfAdjustMaybe(charId);
-      if (_sa) return _sa;
-    }
-  } catch (e) {}
-  /* 20261122：角色自主删字卡（隐藏事件，card-delete.js）。
-     与上面「申请改数值」同一位置、同一写法：命中就直接返回一个不出文字气泡的类型，
-     卡片由 card-delete.js 自己投递，下面所有原有逻辑一行不动。
-     概率 0.8%（远低于改数值的 3%），带每角色 72 小时冷却，群聊不触发。 */
-  try {
-    if (typeof bmCardDeleteMaybe === 'function' && !currentGroupId) {
-      const _cd = await bmCardDeleteMaybe(charId);
-      if (_cd) return _cd;
-    }
-  } catch (e) {}
+  /* 20261128（玩家定案）：两个「隐藏事件」已从这里迁走 ——
+       · 角色申请改数值（self-adjust.js）
+       · 角色把字卡移进自己的禁词（card-delete.js）
+     原因：这两个是角色**自己主动发起**的互动，挂在「玩家发消息 → 角色回复」上等于
+     「玩家不说话就永远不发生」，而且命中时会吞掉那次回复。现在改由角色心跳
+     （_proactiveScan 里的 _bmHiddenEventTick）独立掷骰，卡片单独进聊天流，
+     与主动消息互不干扰。这里只剩一行说明，别再放回去。 */
   const aiOn = await isCharAIMode(charId);
   if (!aiOn) {
     const c = characters.find(x => x.id === charId);

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>捏人工作室 · 白日梦</title>
+<style>
+/* ============================================================
+   白日梦 · 捏人工作室
+   纸感像素风（对齐「四季」页）
+   ============================================================ */
+@font-face{font-family:'UF';src:url('../fonts/UnifontOT17.otf') format('opentype');font-display:block}
+:root{
+  --ink:#2a2823;--ink2:#6b6556;--ink3:#8d8674;
+  --paper:#ece4d3;--paper2:#f6efdd;--bg:#d6cfbe;
+  --line:#c2b79f;--dash:#cbc0a8;--amt:#8a6a3f;
+  --shadow:rgba(42,40,35,.30);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+  font-family:'UF',ui-monospace,'Microsoft YaHei',monospace;font-size:13px;line-height:1.5}
+body{padding:10px 10px 30px}
+
+.top{display:flex;align-items:baseline;gap:10px;padding:2px 2px 10px;
+  border-bottom:2px solid var(--ink);margin-bottom:12px;flex-wrap:wrap}
+.top .ttl{font-size:17px;letter-spacing:1px}
+.top .sub{font-size:11px;color:var(--ink2)}
+.top a{margin-left:auto;font-size:11px;color:var(--ink2);text-decoration:none;border-bottom:1px dashed var(--ink3)}
+
+.wrap{display:flex;gap:12px;align-items:flex-start;max-width:1120px;margin:0 auto;flex-wrap:wrap}
+.col{width:200px;flex:0 0 200px;display:flex;flex-direction:column;gap:10px}
+.stage{flex:1 1 380px;min-width:360px;display:flex;flex-direction:column;gap:10px}
+
+.card{background:var(--paper);border:2px solid var(--ink);box-shadow:3px 3px 0 var(--shadow);padding:9px 10px}
+.card>.h{font-size:12px;letter-spacing:.8px;color:var(--ink2);padding-bottom:6px;
+  border-bottom:1px dashed var(--dash);margin-bottom:8px}
+.card>.h b{color:var(--ink);font-weight:normal;letter-spacing:1px}
+
+.btn{font-family:inherit;font-size:12px;line-height:1;color:var(--ink);
+  background:var(--paper2);border:2px solid var(--ink);padding:7px 8px;cursor:pointer;
+  box-shadow:2px 2px 0 var(--shadow);letter-spacing:.4px;text-align:center;width:100%;transition:none}
+.btn:active{transform:translate(2px,2px);box-shadow:none}
+.btn.on{background:var(--ink);color:var(--paper2)}
+.btn.sm{padding:6px 4px;font-size:11px;letter-spacing:0;box-shadow:1px 1px 0 var(--shadow);white-space:nowrap;overflow:hidden}
+.row{display:flex;gap:6px;align-items:center}
+.row>*{white-space:nowrap}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+
+.canvas-wrap{display:flex;justify-content:center;padding:12px;background:var(--paper2);
+  border:2px solid var(--ink);box-shadow:3px 3px 0 var(--shadow)}
+#cv{image-rendering:pixelated;cursor:crosshair;touch-action:none;
+  background:repeating-conic-gradient(#e3dbc9 0 25%,#efe8d8 0 50%) 0 0/24px 24px}
+
+/* 滑块 */
+.sl{margin-bottom:9px}
+.sl .lb{display:flex;justify-content:space-between;font-size:11px;color:var(--ink2);margin-bottom:2px}
+.sl .lb b{color:var(--ink);font-weight:normal}
+input[type=range]{width:100%;height:18px;-webkit-appearance:none;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:6px;background:var(--paper2);border:2px solid var(--ink)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:16px;margin-top:-7px;
+  background:var(--ink);border:0;cursor:pointer}
+
+/* 颜色行 */
+.cline{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.cline .nm{font-size:11px;color:var(--ink2);width:34px;flex:0 0 34px}
+.cline input[type=color]{width:30px;height:22px;flex:0 0 30px;padding:0;border:2px solid var(--ink);background:none;cursor:pointer}
+.cline .hex{font-size:10px;color:var(--ink3);letter-spacing:0}
+
+.note{font-size:11px;color:var(--ink2);line-height:1.7}
+.note b{color:var(--ink);font-weight:normal}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <span class="ttl">捏人工作室</span>
+  <span class="sub">64 × 64 · 四方向 + 行走 · 参数可调 · 可手绘</span>
+  <a href="cat.html">猫 →</a>
+</div>
+
+<div class="wrap">
+  <!-- 左：方向 / 动画 / 工具 -->
+  <div class="col">
+    <div class="card">
+      <div class="h"><b>方向</b></div>
+      <div class="grid2">
+        <button class="btn sm on" data-dir="down">正面</button>
+        <button class="btn sm" data-dir="left">朝左</button>
+        <button class="btn sm" data-dir="right">朝右</button>
+        <button class="btn sm" data-dir="up">背面</button>
+      </div>
+      <div class="grid2" style="margin-top:6px">
+        <button class="btn sm" id="walkBtn">待机</button>
+        <button class="btn sm" id="frameBtn">帧 0</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="h"><b>手绘</b></div>
+      <div class="grid2">
+        <button class="btn sm on" data-tool="pen">画笔</button>
+        <button class="btn sm" data-tool="erase">橡皮</button>
+      </div>
+      <div class="grid2" style="margin-top:6px">
+        <button class="btn sm" id="undoBtn">撤销</button>
+        <button class="btn sm" id="wipeBtn">清手绘</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <input type="color" id="brush" value="#ffffff" style="width:34px;height:26px;padding:0;border:2px solid var(--ink);background:none">
+        <span class="hex" style="font-size:10px;color:var(--ink3)">笔色（右键=擦）</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- 中：画布 -->
+  <div class="stage">
+    <div class="canvas-wrap"><canvas id="cv" width="448" height="448"></canvas></div>
+    <div class="card">
+      <div class="h"><b>导出</b></div>
+      <div class="grid3">
+        <button class="btn sm" id="pngBtn">存 PNG</button>
+        <button class="btn sm" id="gifTip">四方向图</button>
+        <button class="btn sm" id="jsonBtn">复制数据</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="h"><b>说明</b></div>
+      <div class="note">
+        滑块改的是<b>整个人的骨架</b>：脸宽、脸长、瞳大小、眼距、刘海长度，一动全身跟着变。<br>
+        发型、刘海、颜色随便挑，<b>颜色可以选任意值</b>，不是固定色卡。<br>
+        <b>手绘</b>是叠在生成结果之上的补笔，只影响当前方向；改了滑块还想留着补笔就先别清。
+      </div>
+    </div>
+  </div>
+
+  <!-- 右：参数 -->
+  <div class="col">
+    <div class="card">
+      <div class="h"><b>脸型</b></div>
+      <div class="sl">
+        <div class="lb"><span>脸宽</span><b id="vFaceW">1.00</b></div>
+        <input type="range" id="faceW" min="0.78" max="1.22" step="0.01" value="1">
+      </div>
+      <div class="sl">
+        <div class="lb"><span>脸长</span><b id="vFaceH">1.00</b></div>
+        <input type="range" id="faceH" min="0.86" max="1.14" step="0.01" value="1">
+      </div>
+      <div class="sl">
+        <div class="lb"><span>瞳孔大小</span><b id="vEyeSize">1.00</b></div>
+        <input type="range" id="eyeSize" min="0.65" max="1.35" step="0.01" value="1">
+      </div>
+      <div class="sl">
+        <div class="lb"><span>眼距</span><b id="vEyeGap">1.00</b></div>
+        <input type="range" id="eyeGap" min="0.70" max="1.35" step="0.01" value="1">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="h"><b>头发</b></div>
+      <div class="grid2">
+        <button class="btn sm on" data-hair="bob">齐肩</button>
+        <button class="btn sm" data-hair="long">长发</button>
+        <button class="btn sm" data-hair="twin">双马尾</button>
+        <button class="btn sm" data-hair="bun">丸子头</button>
+        <button class="btn sm" data-hair="short">短发</button>
+        <button class="btn sm" data-hair="wavy">波浪</button>
+      </div>
+      <div class="grid2" style="margin-top:6px">
+        <button class="btn sm on" data-fringe="straight">齐刘海</button>
+        <button class="btn sm" data-fringe="split">中分</button>
+        <button class="btn sm" data-fringe="side">斜刘海</button>
+        <button class="btn sm" data-fringe="curtain">帘刘海</button>
+      </div>
+      <div class="sl" style="margin-top:8px">
+        <div class="lb"><span>刘海长度</span><b id="vFringe">1.00</b></div>
+        <input type="range" id="fringeLen" min="0.80" max="1.20" step="0.01" value="1">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="h"><b>颜色（任意）</b></div>
+      <div class="cline"><span class="nm">皮肤</span><input type="color" id="cSkin" value="#ffe3d4"><span class="hex" id="hSkin">#ffe3d4</span></div>
+      <div class="cline"><span class="nm">头发</span><input type="color" id="cHair" value="#4a3c58"><span class="hex" id="hHair">#4a3c58</span></div>
+      <div class="cline"><span class="nm">瞳孔</span><input type="color" id="cEye" value="#7a63c9"><span class="hex" id="hEye">#7a63c9</span></div>
+      <div class="cline"><span class="nm">衣服</span><input type="color" id="cCloth" value="#7c6bf0"><span class="hex" id="hCloth">#7c6bf0</span></div>
+      <div class="cline"><span class="nm">裤子</span><input type="color" id="cPant" value="#4a4560"><span class="hex" id="hPant">#4a4560</span></div>
+      <div class="cline"><span class="nm">鞋</span><input type="color" id="cShoe" value="#332c40"><span class="hex" id="hShoe">#332c40</span></div>
+    </div>
+  </div>
+</div>
+
+<script src="js/pixel-core.js"></script>
+<script src="js/doll.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  var W = DOLL.W, H = DOLL.H;
+  var SC = 7;
+
+  var p = {};
+  for (var k in DOLL.DEFAULTS) p[k] = DOLL.DEFAULTS[k];
+
+  var state = { dir: 'down', walking: false, frame: 0, tool: 'pen' };
+  var brush = '#ffffff';
+
+  /* 手绘层：每个方向一张，'X' 表示擦成透明 */
+  var layers = { down: {}, left: {}, right: {}, up: {} };
+  var undoStack = [];
+
+  var cv = document.getElementById('cv');
+  var ctx = cv.getContext('2d');
+
+  /* ---------------- 渲染 ---------------- */
+  function currentWalk() {
+    var list = state.walking ? DOLL.WALK : DOLL.IDLE;
+    return list[state.frame % list.length];
+  }
+
+  function render() {
+    var w = currentWalk();
+    var src = DOLL.draw({ p: p, dir: state.dir, walk: w });
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(src, 0, 0, W, H, 0, 0, cv.width, cv.height);
+
+    /* 手绘层 */
+    var L = layers[state.dir];
+    for (var key in L) {
+      var xy = key.split(',');
+      var x = +xy[0], y = +xy[1];
+      if (L[key] === 'X') {
+        ctx.clearRect(x * SC, y * SC, SC, SC);
+      } else {
+        ctx.fillStyle = L[key];
+        ctx.fillRect(x * SC, y * SC, SC, SC);
+      }
+    }
+    document.getElementById('frameBtn').textContent = '帧 ' + state.frame;
+  }
+
+  /* ---------------- 滑块 ---------------- */
+  [['faceW', 'vFaceW'], ['faceH', 'vFaceH'], ['eyeSize', 'vEyeSize'],
+   ['eyeGap', 'vEyeGap'], ['fringeLen', 'vFringe']].forEach(function (pair) {
+    var el = document.getElementById(pair[0]);
+    el.oninput = function () {
+      p[pair[0]] = parseFloat(el.value);
+      document.getElementById(pair[1]).textContent = parseFloat(el.value).toFixed(2);
+      render();
+    };
+  });
+
+  /* ---------------- 发型 / 刘海 ---------------- */
+  document.querySelectorAll('[data-hair]').forEach(function (b) {
+    b.onclick = function () {
+      p.hair = b.dataset.hair;
+      document.querySelectorAll('[data-hair]').forEach(function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      render();
+    };
+  });
+  document.querySelectorAll('[data-fringe]').forEach(function (b) {
+    b.onclick = function () {
+      p.fringe = b.dataset.fringe;
+      document.querySelectorAll('[data-fringe]').forEach(function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      render();
+    };
+  });
+
+  /* ---------------- 方向 / 帧 ---------------- */
+  document.querySelectorAll('[data-dir]').forEach(function (b) {
+    b.onclick = function () {
+      state.dir = b.dataset.dir;
+      document.querySelectorAll('[data-dir]').forEach(function (x) {
+        x.classList.toggle('on', x === b);
+      });
+      render();
+    };
+  });
+  var walkBtn = document.getElementById('walkBtn');
+  walkBtn.onclick = function () {
+    state.walking = !state.walking;
+    walkBtn.textContent = state.walking ? '行走中' : '待机';
+    walkBtn.classList.toggle('on', state.walking);
+    state.frame = 0;
+    render();
+  };
+  document.getElementById('frameBtn').onclick = function () {
+    state.frame = (state.frame + 1) % 4;
+    render();
+  };
+
+  /* ---------------- 颜色 ---------------- */
+  [['cSkin', 'hSkin', 'skin'], ['cHair', 'hHair', 'hairColor'], ['cEye', 'hEye', 'eyeColor'],
+   ['cCloth', 'hCloth', 'cloth'], ['cPant', 'hPant', 'pant'], ['cShoe', 'hShoe', 'shoe']].forEach(function (t) {
+    var inp = document.getElementById(t[0]), hex = document.getElementById(t[1]);
+    inp.oninput = function () {
+      p[t[2]] = inp.value;
+      hex.textContent = inp.value;
+      render();
+    };
+  });
+
+  /* ---------------- 手绘 ---------------- */
+  document.querySelectorAll('[data-tool]').forEach(function (b) {
+    b.onclick = function () {
+      state.tool = b.dataset.tool;
+      document.querySelectorAll('[data-tool]').forEach(function (x) {
+        x.classList.toggle('on', x === b);
+      });
+    };
+  });
+  var brushInp = document.getElementById('brush');
+  brushInp.oninput = function () { brush = brushInp.value; };
+
+  function cellAt(ev) {
+    var r = cv.getBoundingClientRect();
+    var x = Math.floor((ev.clientX - r.left) / (r.width / W));
+    var y = Math.floor((ev.clientY - r.top) / (r.height / H));
+    if (x < 0 || y < 0 || x >= W || y >= H) return null;
+    return { x: x, y: y };
+  }
+
+  var drawing = false, eraseMode = false, last = null;
+
+  function put(c) {
+    var L = layers[state.dir];
+    var key = c.x + ',' + c.y;
+    var v = eraseMode ? 'X' : brush;
+    if (L[key] === v) return;
+    L[key] = v;
+    if (v === 'X') ctx.clearRect(c.x * SC, c.y * SC, SC, SC);
+    else { ctx.fillStyle = v; ctx.fillRect(c.x * SC, c.y * SC, SC, SC); }
+  }
+
+  cv.addEventListener('pointerdown', function (ev) {
+    ev.preventDefault();
+    var c = cellAt(ev);
+    if (!c) return;
+    cv.setPointerCapture(ev.pointerId);
+    undoStack.push(JSON.parse(JSON.stringify(layers)));
+    if (undoStack.length > 30) undoStack.shift();
+    drawing = true;
+    eraseMode = (state.tool === 'erase') || ev.button === 2;
+    last = c;
+    put(c);
+  });
+
+  cv.addEventListener('pointermove', function (ev) {
+    if (!drawing) return;
+    var c = cellAt(ev);
+    if (!c) return;
+    if (last) {
+      var x0 = last.x, y0 = last.y, x1 = c.x, y1 = c.y;
+      var dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0);
+      var sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx - dy;
+      while (true) {
+        put({ x: x0, y: y0 });
+        if (x0 === x1 && y0 === y1) break;
+        var e2 = err * 2;
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx) { err += dx; y0 += sy; }
+      }
+    }
+    last = c;
+  });
+
+  function end() { drawing = false; last = null; }
+  cv.addEventListener('pointerup', end);
+  cv.addEventListener('pointercancel', end);
+  cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+  document.getElementById('undoBtn').onclick = function () {
+    if (!undoStack.length) return;
+    layers = undoStack.pop();
+    render();
+  };
+  document.getElementById('wipeBtn').onclick = function () {
+    undoStack.push(JSON.parse(JSON.stringify(layers)));
+    layers[state.dir] = {};
+    render();
+  };
+
+  /* ---------------- 导出 ---------------- */
+  document.getElementById('pngBtn').onclick = function () {
+    var s = 8;
+    var out = document.createElement('canvas');
+    out.width = W * s; out.height = H * s;
+    var oc = out.getContext('2d');
+    oc.imageSmoothingEnabled = false;
+    var src = DOLL.draw({ p: p, dir: state.dir, walk: currentWalk() });
+    oc.drawImage(src, 0, 0, W, H, 0, 0, out.width, out.height);
+    var L = layers[state.dir];
+    for (var key in L) {
+      var xy = key.split(','), x = +xy[0], y = +xy[1];
+      if (L[key] === 'X') oc.clearRect(x * s, y * s, s, s);
+      else { oc.fillStyle = L[key]; oc.fillRect(x * s, y * s, s, s); }
+    }
+    var a = document.createElement('a');
+    a.download = 'doll_' + state.dir + '_' + Date.now() + '.png';
+    a.href = out.toDataURL('image/png');
+    a.click();
+  };
+
+  document.getElementById('gifTip').onclick = function () {
+    /* 四方向拼一张对照图，方便整体看 */
+    var s = 6;
+    var out = document.createElement('canvas');
+    out.width = W * s * 4; out.height = H * s;
+    var oc = out.getContext('2d');
+    oc.fillStyle = '#ece4d3';
+    oc.fillRect(0, 0, out.width, out.height);
+    oc.imageSmoothingEnabled = false;
+    ['down', 'left', 'right', 'up'].forEach(function (d, i) {
+      var src = DOLL.draw({ p: p, dir: d, walk: currentWalk() });
+      oc.drawImage(src, 0, 0, W, H, i * W * s, 0, W * s, H * s);
+    });
+    var a = document.createElement('a');
+    a.download = 'doll_4dir_' + Date.now() + '.png';
+    a.href = out.toDataURL('image/png');
+    a.click();
+  };
+
+  document.getElementById('jsonBtn').onclick = function (e) {
+    var txt = JSON.stringify({ params: p, layers: layers });
+    var btn = e.currentTarget;
+    function ok() { btn.textContent = '已复制'; setTimeout(function () { btn.textContent = '复制数据'; }, 1200); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(ok, function () { window.prompt('复制这段：', txt); });
+    } else window.prompt('复制这段：', txt);
+  };
+
+  var qd = (location.search.match(/[?&]dir=(\w+)/) || [])[1];
+  if (qd) {
+    state.dir = qd;
+    document.querySelectorAll('[data-dir]').forEach(function (x) {
+      x.classList.toggle('on', x.dataset.dir === qd);
+    });
+  }
+  var qw = /[?&]walk=1/.test(location.search);
+  if (qw) { state.walking = true; document.getElementById('walkBtn').textContent = '行走中'; }
+
+  render();
+})();
+</script>
+</body>
+</html>

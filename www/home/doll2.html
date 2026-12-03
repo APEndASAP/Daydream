@@ -1,0 +1,2068 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>像素小人 · 素体编辑器</title>
+<style>
+@font-face{font-family:'UF';src:url('../fonts/UnifontOT17.otf') format('opentype');font-display:block}
+:root{
+  --ink:#2a2823;--ink2:#6b6556;--ink3:#8d8674;
+  --paper:#ece4d3;--paper2:#f6efdd;--bg:#d6cfbe;
+  --ac:#7d9478;--ac2:#a8615e;--line:#3b3630;
+  --cell:11px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'UF',monospace;color:var(--ink);background:var(--bg);
+  background-image:radial-gradient(circle at 1px 1px,rgba(59,54,48,.07) 1px,transparent 0);
+  background-size:6px 6px;min-height:100vh;padding:14px 18px 40px}
+h1{font-size:13px;letter-spacing:1px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+h1 b{font-weight:400;background:var(--ac);color:#fdf8ee;padding:2px 8px;border:2px solid var(--line)}
+h1 small{font-size:10px;color:var(--ink3)}
+
+/* ===== 主布局：左 = 编辑区（画布+工具紧贴），右 = 参数 ===== */
+.app{display:grid;grid-template-columns:minmax(0,1fr) 306px;gap:14px;margin-top:12px;align-items:start}
+.card{background:var(--paper);border:2px solid var(--line);box-shadow:4px 4px 0 rgba(59,54,48,.2);padding:12px}
+.card h2{font-size:11px;letter-spacing:1px;color:var(--ink2);margin-bottom:9px;
+  padding-bottom:6px;border-bottom:1px dashed var(--ink3)}
+.left{display:flex;flex-direction:column;gap:12px;min-width:0}
+
+/* ===== 画布 + 标尺 ===== */
+.plate{display:grid;grid-template-columns:22px auto;grid-template-rows:18px auto;
+  justify-content:center;user-select:none}
+.plate .pc{grid-area:1/1}
+#rx{grid-area:1/2;display:block}
+#ry{grid-area:2/1;display:block}
+.cvbox{grid-area:2/2;position:relative;line-height:0;border:2px solid var(--line);
+  box-shadow:5px 5px 0 rgba(59,54,48,.2)}
+#view{display:block;image-rendering:pixelated;
+  background-color:#f6efdd;
+  background-image:
+    linear-gradient(45deg,#e3dac6 25%,transparent 25%,transparent 75%,#e3dac6 75%),
+    linear-gradient(45deg,#e3dac6 25%,transparent 25%,transparent 75%,#e3dac6 75%);
+  background-size:14px 14px;background-position:0 0,7px 7px}
+#ov{position:absolute;left:0;top:0;touch-action:none;cursor:crosshair}
+
+/* ===== 缩放条 ===== */
+.zoombar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;justify-content:center;
+  margin-top:9px;font-size:10px;color:var(--ink2)}
+.zoombar .zz{display:flex;align-items:center;gap:3px}
+.zoombar button{padding:3px 7px;font-size:10px}
+/* 当前在画哪个视图 —— 三个视图的笔迹各存一套，必须让人一眼看到 */
+.dirTag{padding:1px 6px;border:1px solid var(--ac);color:var(--ac);font-size:10px;
+  letter-spacing:.5px;white-space:nowrap}
+
+/* ===== 工具条（紧贴画布下方） ===== */
+.toolbar{margin-top:10px;border-top:1px dashed var(--ink3);padding-top:9px}
+.trow{display:flex;gap:5px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
+.trow .sep{width:1px;height:18px;background:var(--ink3);margin:0 3px}
+button{font-family:'UF',monospace;font-size:11px;color:var(--ink);background:var(--paper2);
+  border:2px solid var(--line);box-shadow:2px 2px 0 rgba(59,54,48,.26);padding:5px 8px;
+  cursor:pointer;line-height:1}
+button:hover{background:#fff9e9}
+button:active{transform:translate(1px,1px);box-shadow:1px 1px 0 rgba(59,54,48,.26)}
+button.on{background:var(--ac);color:#fdf8ee}
+button.on.warn{background:var(--ac2)}
+.tname{font-size:9px;color:var(--ink3);letter-spacing:1px;margin-right:2px}
+
+/* ===== 调色板 ===== */
+.pal{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:2px}
+.pal .chip{width:19px;height:19px;border:1px solid rgba(59,54,48,.45);cursor:pointer;
+  padding:0;box-shadow:none}
+.pal .chip:hover{outline:2px solid var(--line);outline-offset:1px;transform:none}
+.pal .chip.on{outline:2px solid var(--ac2);outline-offset:1px}
+.cur{display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.cur .box{width:34px;height:24px;border:2px solid var(--line)}
+.cur input[type=color]{width:38px;height:24px;border:2px solid var(--line);background:none;
+  padding:0;cursor:pointer}
+.cur .tx{font-size:10px;color:var(--ink2);letter-spacing:.5px}
+
+/* ===== 三视图（画布右边竖排，够大才看得出侧面差异） ===== */
+.editorrow{display:flex;gap:18px;align-items:flex-start;justify-content:center;flex-wrap:wrap}
+.views{display:flex;flex-direction:column;gap:9px;padding-top:18px}
+.vw{cursor:pointer;text-align:center;border:2px solid transparent;padding:4px;background:none}
+.vw canvas{display:block;image-rendering:pixelated;border:1px solid var(--ink3);
+  background:#f6efdd;width:118px;height:146px}
+.vw span{font-size:9px;color:var(--ink3);display:block;margin-top:3px;letter-spacing:1px}
+.vw.on{border-color:var(--ac);background:rgba(125,148,120,.14)}
+.vw.on span{color:var(--ac)}
+
+/* ===== 参数滑块：大热区 + 微调按钮 ===== */
+.sl{display:grid;grid-template-columns:56px 18px 1fr 18px 32px;align-items:center;
+  gap:4px;margin-bottom:3px}
+.sl>span{font-size:10px;color:var(--ink2)}
+.sl>b{font-size:10px;color:var(--ac);text-align:right;font-weight:400}
+.sl .mi{width:18px;height:18px;padding:0;font-size:11px;line-height:1;
+  box-shadow:1px 1px 0 rgba(59,54,48,.2);display:flex;align-items:center;justify-content:center}
+
+input[type=range]{
+  -webkit-appearance:none;appearance:none;
+  width:100%;height:22px;background:transparent;cursor:pointer;
+  touch-action:none;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:8px;background:var(--ink3);border:1px solid var(--line);
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;
+  width:16px;height:20px;margin-top:-7px;
+  background:var(--paper2);border:2px solid var(--line);
+  box-shadow:1px 1px 0 rgba(59,54,48,.35);
+  cursor:grab;
+}
+input[type=range]:active::-webkit-slider-thumb{cursor:grabbing;background:#fff9e9}
+input[type=range]::-moz-range-track{height:8px;background:var(--ink3);border:1px solid var(--line)}
+input[type=range]::-moz-range-thumb{width:14px;height:18px;border-radius:0;
+  background:var(--paper2);border:2px solid var(--line);cursor:grab}
+
+.bodyrow{display:flex;gap:4px;flex-wrap:wrap;margin:2px 0 6px}
+.bodyrow button{flex:1 1 0;min-width:50px;padding:4px 0;font-size:10px}
+.hairgrid{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.hairgrid button{display:flex;align-items:center;gap:5px;text-align:left;padding:4px 6px}
+.hairgrid i{display:inline-block;width:10px;height:10px;border:1px solid rgba(59,54,48,.5);flex:0 0 auto}
+
+.skingrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.skingrid button{height:30px;padding:0;box-shadow:1px 1px 0 rgba(59,54,48,.22)}
+.skingrid button.on{outline:2px solid var(--ac2);outline-offset:2px}
+
+.note{font-size:10px;line-height:1.7;color:var(--ink2);background:var(--paper2);
+  border:1px dashed var(--ink3);padding:8px 9px;margin-top:8px}
+.ratio{font-size:10px;color:var(--ink3);text-align:center;letter-spacing:.5px;margin-top:6px}
+.ratio b{color:var(--ac);font-weight:400}
+
+.two{display:grid;grid-template-columns:1fr 300px;gap:14px;margin-top:14px;align-items:start}
+
+/* 窄屏：参数面板下移，别把画布挤变形 */
+@media (max-width:1120px){
+  .app{grid-template-columns:1fr}
+  .two{grid-template-columns:1fr}
+}
+
+/* ===== 吸管取色反馈（跟着光标走） ===== */
+#pickTip{position:fixed;left:0;top:0;pointer-events:none;z-index:99;
+  background:var(--paper2);border:2px solid var(--line);
+  padding:3px 6px;font-size:9px;letter-spacing:.5px;
+  box-shadow:2px 2px 0 rgba(59,54,48,.3);
+  opacity:0;transform:translateY(3px);transition:opacity .12s,transform .12s}
+#pickTip.show{opacity:1;transform:translateY(0)}
+#pickTip i{display:inline-block;width:12px;height:12px;border:1px solid var(--line);
+  vertical-align:-3px;margin-right:5px}
+</style>
+</head>
+<body>
+<h1><b>像素小人</b>素体 · 素色无衣 · 逐格可改<small id="hsub">42×52</small></h1>
+
+<div class="app">
+  <!-- ================= 左：编辑区 ================= -->
+  <div class="left">
+    <div class="card">
+      <div class="editorrow">
+        <div>
+          <div class="plate">
+            <div class="pc"></div>
+            <canvas id="rx"></canvas>
+            <canvas id="ry"></canvas>
+            <div class="cvbox">
+              <canvas id="view" width="42" height="52"></canvas>
+              <canvas id="ov"></canvas>
+            </div>
+          </div>
+          <div class="zoombar">
+            <span class="zz">格子 <button id="zOut">−</button><b id="zVal" style="color:var(--ac)">11</b><button id="zIn">+</button> px</span>
+            <span class="sep" style="width:1px;height:14px;background:var(--ink3)"></span>
+            <button id="bGrid" class="on">网格</button>
+            <button id="bRuler" class="on">标尺</button>
+            <button id="bEdge" class="on">描边</button>
+            <span id="dirTag" class="dirTag">画：正面</span>
+            <span id="hud" style="color:var(--ac);letter-spacing:.5px">格 —</span>
+          </div>
+        </div>
+
+        <!-- 三视图：各自独立的一套笔迹，点哪张就是在改哪张 -->
+        <div class="views" id="views">
+          <div class="vw on" data-dir="down"><canvas width="42" height="52"></canvas><span>正面</span></div>
+          <div class="vw" data-dir="left"><canvas width="42" height="52"></canvas><span>← 左侧</span></div>
+          <div class="vw" data-dir="right"><canvas width="42" height="52"></canvas><span>右侧 →</span></div>
+        </div>
+      </div>
+
+      <!-- 工具条：和画布同一张卡片，取色时画布永远在视野里 -->
+      <div class="toolbar">
+        <div class="trow">
+          <span class="tname">工具</span>
+          <button id="tPen" class="on">✏ 画笔</button>
+          <button id="tEraser">◻ 橡皮</button>
+          <button id="tRectF">▦ 矩形填</button>
+          <button id="tRectE">▦ 矩形擦</button>
+          <button id="tFill">▣ 油漆填</button>
+          <button id="tFillE">▣ 油漆擦</button>
+          <button id="tPick">◉ 吸管</button>
+        </div>
+        <div class="trow">
+          <span class="tname">笔尖</span>
+          <button class="sz on" data-n="1">1</button>
+          <button class="sz" data-n="2">2</button>
+          <button class="sz" data-n="3">3</button>
+          <button class="sz" data-n="4">4</button>
+          <button class="sz" data-n="6">6</button>
+          <span class="sep"></span>
+          <span class="tname">对称</span>
+          <button id="bSym" class="on">⇋ 对称：开</button>
+          <span id="symTag" style="font-size:9px;color:var(--ink3)">（画笔）</span>
+          <span class="sep"></span>
+          <button id="bUndo">↶ 撤销</button>
+          <button id="bRedo">↷ 重做</button>
+          <button id="bClearHand">清画笔</button>
+          <button id="bClearMask">补回素体</button>
+        </div>
+        <div class="palbox">
+          <div class="cur">
+            <span class="tname">颜色</span>
+            <span class="box" id="curBox" style="background:#3f3340"></span>
+            <input type="color" id="penColor" value="#3f3340" title="点这里开系统取色器">
+            <span class="tx" id="curHex">#3F3340</span>
+          </div>
+          <div class="pal" id="pal"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 右：参数 ================= -->
+  <div class="card">
+    <h2>素体体型（头发、衣服另画）</h2>
+    <div class="bodyrow" id="bodyRow"></div>
+    <h2>头身比例</h2>
+    <div class="ratio" id="ratio" style="margin-top:0"></div>
+
+    <h2 style="margin-top:12px">五官 / 头身（拉到底也不管）</h2>
+    <div class="sl"><span>脸宽</span><button class="mi" data-k="faceW" data-d="-1">−</button><input type="range" id="sFaceW" min="0.55" max="1.60" step="0.02" value="1"><button class="mi" data-k="faceW" data-d="1">+</button><b id="vFaceW">1.00</b></div>
+    <div class="sl"><span>头发上下</span><button class="mi" data-k="hairY" data-d="-1">−</button><input type="range" id="sHairY" min="-14" max="16" step="1" value="0"><button class="mi" data-k="hairY" data-d="1">+</button><b id="vHairY">0</b></div>
+    <div class="sl"><span>头发长度</span><button class="mi" data-k="hairLen" data-d="-0.1">−</button><input type="range" id="sHairLen" min="0.3" max="2.4" step="0.1" value="1"><button class="mi" data-k="hairLen" data-d="0.1">+</button><b id="vHairLen">1.0</b></div>
+    <div class="sl"><span>眼睛上下</span><button class="mi" data-k="eyeY" data-d="-1">−</button><input type="range" id="sEyeY" min="-16" max="14" step="1" value="0"><button class="mi" data-k="eyeY" data-d="1">+</button><b id="vEyeY">0</b></div>
+    <div class="sl"><span>眼睛左右</span><button class="mi" data-k="eyeOX" data-d="-1">−</button><input type="range" id="sEyeOX" min="-14" max="14" step="1" value="0"><button class="mi" data-k="eyeOX" data-d="1">+</button><b id="vEyeOX">0</b></div>
+    <div class="sl"><span>两眼间距</span><button class="mi" data-k="eyeGap" data-d="-1">−</button><input type="range" id="sEyeGap" min="-12" max="14" step="1" value="0"><button class="mi" data-k="eyeGap" data-d="1">+</button><b id="vEyeGap">0</b></div>
+    <div class="sl"><span>眼睛大小</span><button class="mi" data-k="eyeSize" data-d="-0.1">−</button><input type="range" id="sEyeSize" min="0.3" max="3.0" step="0.1" value="1"><button class="mi" data-k="eyeSize" data-d="0.1">+</button><b id="vEyeSize">1.0</b></div>
+    <div class="sl"><span>嘴巴上下</span><button class="mi" data-k="mouthY" data-d="-1">−</button><input type="range" id="sMouthY" min="-16" max="16" step="1" value="0"><button class="mi" data-k="mouthY" data-d="1">+</button><b id="vMouthY">0</b></div>
+    <div class="sl"><span>嘴巴左右</span><button class="mi" data-k="mouthOX" data-d="-1">−</button><input type="range" id="sMouthOX" min="-14" max="14" step="1" value="0"><button class="mi" data-k="mouthOX" data-d="1">+</button><b id="vMouthOX">0</b></div>
+    <div class="sl"><span>嘴巴宽度</span><button class="mi" data-k="mouthW" data-d="-1">−</button><input type="range" id="sMouthW" min="1" max="21" step="1" value="3"><button class="mi" data-k="mouthW" data-d="1">+</button><b id="vMouthW">3</b></div>
+    <div class="sl"><span>耳朵上下</span><button class="mi" data-k="earY" data-d="-1">−</button><input type="range" id="sEarY" min="-16" max="16" step="1" value="0"><button class="mi" data-k="earY" data-d="1">+</button><b id="vEarY">0</b></div>
+    <div style="display:flex;gap:5px;margin-top:8px;flex-wrap:wrap">
+      <button id="bNoMouth">不要嘴巴</button>
+      <button id="bReset">全部复位</button>
+    </div>
+
+    <h2 style="margin-top:12px">素体肤色（白 → 黑）</h2>
+    <div class="skingrid" id="skinBox"></div>
+
+    <h2 style="margin-top:12px">发型</h2>
+    <div class="hairgrid" id="hairBox"></div>
+
+    <h2 style="margin-top:12px">动作 / 出图</h2>
+    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:7px">
+      <button id="bIdle" class="on">待机</button>
+      <button id="bWalk">行走</button>
+    </div>
+    <div style="display:flex;gap:5px;flex-wrap:wrap">
+      <button id="bPng">导出 PNG</button>
+      <button id="bParam">复制参数</button>
+    </div>
+    <div class="note">
+      画笔盖在素体上并自动描边；橡皮是**真挖空**，连头发和脸一起擦掉，露出棋盘底。<br>
+      挖掉的用「补回素体」一次性恢复，或用画笔重新画回来。
+    </div>
+  </div>
+</div>
+
+<!-- ================= 猫 ================= -->
+<div class="two">
+  <div class="card">
+    <h2>猫（本轮仍未动）</h2>
+    <canvas id="catview" width="38" height="26" style="width:304px;height:208px;image-rendering:pixelated;border:2px solid var(--line)"></canvas>
+    <div style="display:flex;gap:6px;margin-top:8px">
+      <button id="bCatIdle" class="on">待机</button><button id="bCatWalk">走动</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>说明</h2>
+    <div class="note" style="margin-top:0">
+      现在只有素体 + 头发，没有衣服鞋子。<br>
+      <b>三个视图各有一套笔迹，互不影响。</b>正面画的不会跑到侧面；
+      左视和右视也是分开的两套，可以画得完全不同。<br>
+      侧面骨架是同一个侧影的左右朝向（人本来就左右对称），
+      但你在这两张上画的东西是各自独立的。<br>
+      单格：点一下。连片：按住拖。整块：选「矩形填/擦」拖框。同色一整片：油漆桶。
+    </div>
+  </div>
+</div>
+
+<div id="pickTip"></div>
+
+<script>
+(function(){
+'use strict';
+
+/* ============================================================
+   一、调色：四季 grade（沿用 season/index.html 公式，整体统一色调）
+   ============================================================ */
+var TN={tint:[6,1,-6],base:[120,134,126],sat:.60,mix:.08,gamma:1.0};
+var _tc={};
+function TC(hex){
+  if(_tc[hex])return _tc[hex];
+  var r=parseInt(hex.substr(1,2),16),g=parseInt(hex.substr(3,2),16),b=parseInt(hex.substr(5,2),16);
+  var l=r*.3+g*.59+b*.11;
+  r=l+(r-l)*TN.sat+TN.tint[0];
+  g=l+(g-l)*TN.sat+TN.tint[1];
+  b=l+(b-l)*TN.sat+TN.tint[2];
+  r=r*(1-TN.mix)+TN.base[0]*TN.mix;
+  g=g*(1-TN.mix)+TN.base[1]*TN.mix;
+  b=b*(1-TN.mix)+TN.base[2]*TN.mix;
+  var f=function(v){v=v<0?0:(v>255?255:v);return Math.min(255,16+Math.pow(v/255,TN.gamma)*239*1.02);};
+  var o=[Math.round(f(r)),Math.round(f(g)),Math.round(f(b))];
+  _tc[hex]=o;return o;
+}
+function SH(hex,k){
+  var c=TC(hex);
+  return [Math.round(c[0]*k),Math.round(c[1]*k),Math.round(c[2]*k)];
+}
+
+/* ============================================================
+   二、画布与像素缓冲
+   ============================================================ */
+var W=42,H=52,CX=21;
+function buf(w,h){return new Uint8ClampedArray(w*h*4);}
+function put(d,x,y,c){
+  x=x|0;y=y|0;
+  if(x<0||y<0||x>=W||y>=H)return;
+  var i=(y*W+x)*4;
+  d[i]=c[0];d[i+1]=c[1];d[i+2]=c[2];d[i+3]=255;
+}
+function row(d,cx,y,h,c){ for(var x=cx-h;x<cx+h;x++) put(d,x,y,c); }
+function rect(d,x,y,w,h,c){ for(var j=0;j<h;j++) for(var i=0;i<w;i++) put(d,x+i,y+j,c); }
+function putA(d,x,y,c,a){
+  x=x|0;y=y|0;
+  if(x<0||y<0||x>=W||y>=H)return;
+  var i=(y*W+x)*4;
+  d[i]=c[0];d[i+1]=c[1];d[i+2]=c[2];d[i+3]=a;
+}
+/* 水平翻转：左视 = 朝右画完再镜像 */
+function flipX(d){
+  for(var y=0;y<H;y++){
+    for(var x=0;x<(W>>1);x++){
+      var a=(y*W+x)*4, b=(y*W+(W-1-x))*4;
+      for(var k=0;k<4;k++){ var t=d[a+k]; d[a+k]=d[b+k]; d[b+k]=t; }
+    }
+  }
+}
+function hex2(rgb){
+  return '#'+rgb.slice(0,3).map(function(v){
+    var s=(v<0?0:v>255?255:v|0).toString(16); return s.length<2?'0'+s:s;
+  }).join('').toUpperCase();
+}
+
+/* ============================================================
+   三、正面骨架
+   头 4..30（27 行）→ 61%   身体 31..44   腿 45..48   脚 49
+   ============================================================ */
+var HEAD_TOP=4, HEAD_BOT=31;   /* 28 行 / 实际内容 47 行 = 60% */
+var HEAD_W=[10,12,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,12,12,12,11,11,10,9,8,7,6,5];
+var BODY_TOP=32, BODY_BOT=44;
+var BODY_W=[4,6,7,8,9,9,9,9,9,8,8,7,6];
+var LEG_TOP=45, LEG_BOT=48, FOOT_Y=49;
+var LEG_LX=15, LEG_RX=24, LEG_W=4;
+
+/* ------------------------------------------------------------
+   体型预设：从角色身上剥离出来的骨架比例（头发、衣服另画）
+   headW / bodyW 是每行的半宽，数组长度决定头 / 身体有几行
+   ------------------------------------------------------------ */
+var BODIES={
+  std:{ n:'标准', headTop:4, legLen:4, legLX:15, legRX:24, legW:4,
+    headW:[10,12,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,12,12,12,11,11,10,9,8,7,6,5],
+    bodyW:[4,6,7,8,9,9,9,9,9,8,8,7,6] },
+  big:{ n:'大头', headTop:7, legLen:4, legLX:16, legRX:23, legW:4,
+    headW:[10,13,15,16,16,16,16,16,16,16,16,16,16,16,16,16,16,15,15,15,15,14,14,13,13,12,11,10,8],
+    bodyW:[5,8,10,10,10,10,10,10,9,8] },
+  slim:{ n:'细长', headTop:3, legLen:6, legLX:17, legRX:23, legW:3,
+    headW:[8,10,11,12,12,12,12,12,12,12,12,12,12,12,12,12,11,11,11,10,10,9,8,7,6,5],
+    bodyW:[4,6,7,8,8,8,9,9,9,9,8,8,7,6,5] },
+  /* ===== 下面三套是从参考图逐行量出的轮廓（半宽表即实测值）===== */
+  neko:{ n:'图1猫耳', headTop:6, legLen:5, legLX:16, legRX:22, legW:5, hair:'neko',
+    headW:[10,12,13,13,13,13,13,13,13,13,13,13,14,14,14,14,14,14,14,14,14,14,13,13,13,13,13,13,12,12],
+    bodyW:[9,9,11,11,12,12,12,11] },
+  jelly:{ n:'图2小头', headTop:5, legLen:3, legLX:17, legRX:22, legW:4, hair:'jelly',
+    headW:[9,11,12,13,14,14,14,14,14,14,14,14,14,14,14,14,13,13,12,11,10],
+    bodyW:[8,6,6,8] },
+  longer:{ n:'图3长发', headTop:4, legLen:7, legLX:17, legRX:22, legW:4, hair:'long',
+    headW:[9,11,12,12,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,13,12,11],
+    bodyW:[12,11] },
+  chub:{ n:'圆胖', headTop:6, legLen:4, legLX:16, legRX:23, legW:4,
+    headW:[9,11,13,14,14,14,14,14,14,14,14,14,14,14,14,13,13,12,12,11,10,9,8,6],
+    bodyW:[6,9,11,11,11,11,11,11,11,10,10,9,8,7] },
+  /* ---- 红线复刻（2026-11-24 03:10 玩家手绘那张截图）----
+     和上面几套不一样：这不是"按比例算"出来的，是 30 列 × 42 行逐格量出来的。
+     量法：截图里红线 1 格宽，红线游程 14/27/41/54px → 步长 13.6px，
+     反推格数正好 30×42；再把每格填实（红线只是轮廓，里面是空的）。
+     art 存在时正面直接按这张表铺像素，不跑参数化骨架 —— 所以形状和红线完全一致。
+     1=皮肤 2=头发 3=眼睛 4=嘴 . =透明
+     headW/bodyW 仍然写，是留给「侧面视图」用的（侧面还是按比例生成的）。 */
+  sketch:{ n:'红线复刻', headTop:6, legLen:6, legLX:16, legRX:22, legW:4,
+    eyeCy:24, mouthY:28,
+    headW:[6,9,10,11,12,13,13,14,14,14,15,15,15,15,15,15,15,15,15,15,13,12,11,10,9,8],
+    bodyW:[4,4,7,8,9,7,8,7,6,5],
+    art:{ w:30, h:42, rows:[
+      '.........222222222222.........',
+      '......222222222222222222......',
+      '.....22222222222222222222.....',
+      '....2222222222222222222222....',
+      '...222222222222222222222222...',
+      '..22222222222222222222222222..',
+      '..22222222222222222222222222..',
+      '.2222222222222222222222222222.',
+      '.2222222222222222222222222222.',
+      '.2222222222222222222222222222.',
+      '222222222222222222222222222222',
+      '222222222222222222222222222222',
+      '222222222222222222222222222222',
+      '222211111111111111111111112222',
+      '222211111111222222111111112222',
+      '222211111111111111111111112222',
+      '222222211111111111111112222222',
+      '22..1111133311111133311111..22',
+      '22..1111133311111133311111..22',
+      '.22.1111133311111133311111.22.',
+      '..11111113331111113331111111..',
+      '...111111111111111111111111...',
+      '....1111111114444111111111....',
+      '.....11111111111111111111.....',
+      '......111111111111111111......',
+      '.......1111111111111111.......',
+      '...........11111111...........',
+      '...........11111111...........',
+      '........11111111111111........',
+      '.......1111111111111111.......',
+      '......111111111111111111......',
+      '...1111.11111111111111.1111...',
+      '...1111.11111111111111.1111...',
+      '...1111.11111111111111.1111...',
+      '....1111.111111111111.1111....',
+      '..........1111111111..........',
+      '..........1111..1111..........',
+      '..........1111..1111..........',
+      '..........1111..1111..........',
+      '..........1111..1111..........',
+      '..........1111..1111..........',
+      '..........1111..1111..........'
+    ] } }
+};
+
+/* 切换体型：所有骨架尺寸都跟着重算，手臂腿的绘制按比例走，不会错位 */
+function applyBody(id){
+  var b=BODIES[id]; if(!b) return;
+  state.body=id;
+  HEAD_TOP=b.headTop;
+  HEAD_W=b.headW.slice();
+  HEAD_BOT=HEAD_TOP+HEAD_W.length-1;
+  BODY_TOP=HEAD_BOT+1;
+  BODY_W=b.bodyW.slice();
+  BODY_BOT=BODY_TOP+BODY_W.length-1;
+  LEG_TOP=BODY_BOT+1;
+  LEG_BOT=LEG_TOP+b.legLen-1;
+  FOOT_Y=LEG_BOT+1;
+  LEG_LX=b.legLX; LEG_RX=b.legRX; LEG_W=b.legW;
+  EYE_CY=(b.eyeCy!=null)?b.eyeCy:HEAD_TOP+Math.round(HEAD_W.length*0.57);
+  EAR_Y=EYE_CY;
+  MOUTH_Y=(b.mouthY!=null)?b.mouthY:HEAD_TOP+Math.round(HEAD_W.length*0.79);
+  /* 有些素体自带头发上下位置（红线那张刘海压到 54%） */
+  var hy=(b.hairY!=null)?b.hairY:0;
+  P.hairY=hy;
+  var sh=document.getElementById('sHairY');
+  if(sh){ sh.value=hy; var vh=document.getElementById('vHairY'); if(vh) vh.textContent=hy; }
+  /* 每套素体自带风格发型（参考图是什么发型就配什么），也可以之后自己换 */
+  if(b.hair){
+    for(var i=0;i<HAIRS.length;i++){
+      if(HAIRS[i].id===b.hair){
+        state.hair=i;
+        if(typeof buildHair==='function') buildHair();
+        break;
+      }
+    }
+  }
+  render();
+}
+
+function maxHeadHalf(){
+  var m=0;
+  for(var i=0;i<HEAD_W.length;i++) if(HEAD_W[i]>m) m=HEAD_W[i];
+  return m;
+}
+function headHalf(y){
+  var k=y-HEAD_TOP;
+  if(k<0||k>=HEAD_W.length) return 0;
+  return Math.round(HEAD_W[k]*P.faceW);
+}
+function faceHalfAt(y){
+  var t=(y-HEAD_TOP)/(HEAD_BOT-HEAD_TOP);
+  var k=t<0.72?0:(t-0.72)/0.28;
+  var m=maxHeadHalf();
+  var w=m*0.80-k*k*m*0.34;    /* 脸占头宽 80%，只在最下面 28% 慢慢收 */
+  if(t>0.92) w=w*Math.max(0.34,1-(t-0.92)/0.08*0.60);   /* 下巴保底，最底不收成零 */
+  var hh=headHalf(y);
+  if(hh>0 && w>hh) w=hh;      /* 头顶窄的体型：脸不能比头宽，否则露出皮肤 */
+  return Math.max(0, Math.round(w*P.faceW));
+}
+function bodyHalf(y){
+  if(y<BODY_TOP||y>BODY_BOT) return 0;
+  return BODY_W[y-BODY_TOP];
+}
+
+/* ============================================================
+   四、侧面骨架（朝右绘制，[后缘, 前缘] 相对 CX）
+   ============================================================ */
+/* 朝右：[后缘, 前缘]；鼻尖那一行前缘顶到 12，脸才有起伏不是一堵墙 */
+var S_HEAD=[
+  [-4,4],[-6,6],[-8,7],[-9,8],[-9,9],[-10,9],[-10,9],
+  [-11,9],[-11,9],[-11,9],[-11,9],
+  [-11,10],[-11,10],[-11,10],[-11,10],[-11,10],[-11,10],
+  [-11,11],[-11,11],
+  [-10,12],
+  [-10,10],[-10,10],[-10,10],
+  [-9,9],[-8,8],[-6,7],[-4,6],[-2,5]
+];
+var S_BODY=[4,5,6,6,6,6,6,6,6,6,6,5,5];   /* 32..44 半宽，比正面瘦 */
+
+/* 侧面头部轮廓：以正面半宽表为准生成，换体型自动跟着走
+   返回 [后缘, 前缘]（相对 CX，朝右） */
+function sHeadAt(y){
+  var hw=headHalf(y);
+  if(hw<1) return null;
+  var len=Math.max(1,HEAD_W.length-1);
+  var t=(y-HEAD_TOP)/len;
+  var f=Math.round(hw*0.85);
+  var b=-Math.round(hw*0.85);
+  if(t<0.10){ f=Math.round(hw*0.45); b=-Math.round(hw*0.45); }
+  if(t>0.90){
+    var q=(t-0.90)/0.10;
+    f=Math.round(f*(1-q*0.55));
+    b=Math.round(b*(1-q*0.60));
+  }
+  /* 眉下一行前缘顶出去一格，鼻梁才有起伏，不然是一堵墙 */
+  if(y===EYE_CY+1 && t<0.90) f+=1;
+  if(b>=f) return null;
+  return [b,f];
+}
+/* 侧面身体：正面半宽 * 0.68，比正面瘦一圈 */
+function sBodyAt(y){
+  var hw=bodyHalf(y);
+  if(hw<1) return 0;
+  return Math.max(1,Math.round(hw*0.68));
+}
+function sideFringe(){
+  var f=Math.round(10+(P.hairY|0));
+  if(f<5) f=5;
+  if(f>16) f=16;
+  return f;
+}
+/* 侧脸的「后缘」：脸从哪里开始（再往后是后脑勺的头发） */
+function sideFaceBack(y){
+  var sp=sHeadAt(y);
+  if(!sp) return null;
+  var len=Math.max(1,HEAD_W.length-1);
+  var t=(y-HEAD_TOP)/len, b;
+  if(t<=0.74) b=-1;
+  else if(t<=0.81) b=-2;
+  else if(t<=0.85) b=-1;
+  else b=sp[0]+Math.round((t-0.85)/0.15*(sp[1]-sp[0]));
+  if(b<sp[0]) b=sp[0];
+  if(b>sp[1]) return null;
+  return b;
+}
+
+/* ============================================================
+   五、可调参数
+   ============================================================ */
+var P={
+  hairY:0, hairLen:1.0,
+  eyeY:0, eyeOX:0, eyeGap:0, eyeSize:1.0,
+  mouthY:0, mouthOX:0, mouthW:3,
+  earY:0, faceW:1.0,
+  noMouth:false
+};
+var EYE_CY=20, EYE_GAP=5, MOUTH_Y=26, EAR_Y=20;
+
+var SKIN='#f0cbaf', SKIN_D='#d9a888';   /* 素体肉色 */
+var EYE='#6f6486', EYE_D='#4c4362', EYE_LINE='#2e2738';
+var MOUTH='#c8848a', BLUSH='#e8c4bb';
+
+/* ============================================================
+   六、眼睛
+   ============================================================ */
+function drawEyeAt(d,cx,cy,rx,ry){
+  var line=TC(EYE_LINE), i=TC(EYE), l=TC(EYE_D);
+  var white=[252,248,242];
+  rx=Math.max(1.4,rx); ry=Math.max(1.8,ry);
+  var R=Math.ceil(ry);
+  for(var y=-R;y<=R;y++){
+    var t=y/(ry+0.6);
+    var hw=Math.round(rx*Math.sqrt(Math.max(0,1-t*t)));
+    if(hw<=0) continue;
+    for(var x=-hw;x<=hw;x++){
+      var col;
+      if(y===-R) col=line;
+      else if(y===R) col=line;
+      else if(x===-hw||x===hw) col=line;
+      else if(y>=R-1) col=l;
+      else col=i;
+      put(d,cx+x,cy+y,col);
+    }
+  }
+  put(d,cx-1,cy-1,white);
+  if(rx>=2.5) put(d,cx-1,cy,white);
+}
+
+/* ============================================================
+   七、正面素体
+   ============================================================ */
+function drawFront(d,dy,leg){
+  var y,x;
+  var skin=TC(SKIN), skinD=TC(SKIN_D);
+  var lo=(leg>0?1:0), ro=(leg<0?1:0);
+
+  /* 脸 */
+  for(y=HEAD_TOP;y<=HEAD_BOT;y++){
+    var fh=faceHalfAt(y);
+    if(fh>0) row(d,CX,y+dy,fh,skin);
+  }
+  for(y=HEAD_TOP+2;y<=HEAD_BOT;y++){
+    var fw=faceHalfAt(y);
+    if(fw<3) continue;
+    put(d,CX-fw,y+dy,SH(SKIN,0.93));
+    put(d,CX+fw-1,y+dy,SH(SKIN,0.93));
+  }
+  row(d,CX,HEAD_BOT+dy,2,skinD);
+  row(d,CX,HEAD_BOT-1+dy,Math.min(4,Math.max(2,faceHalfAt(HEAD_BOT-1)-1)),skinD);  /* 下巴阴影别拉成一条横杠 */
+
+  /* 耳朵 */
+  var ey=EAR_Y+dy+(P.earY|0);
+  var ehw=headHalf(ey-dy);
+  if(ehw<3) ehw=15;
+  rect(d,CX-ehw-1,ey,2,3,skin);
+  rect(d,CX+ehw-1,ey,2,3,skin);
+  put(d,CX-ehw-1,ey+1,skinD);
+  put(d,CX+ehw,ey+1,skinD);
+
+  /* 脖子 */
+  rect(d,CX-2,BODY_TOP-1+dy,4,1,skinD);
+
+  /* 躯干 */
+  for(y=BODY_TOP;y<=BODY_BOT;y++){
+    var bh=bodyHalf(y);
+    if(bh>0) row(d,CX,y+dy,bh,skin);
+  }
+  for(y=BODY_TOP+1;y<=BODY_BOT;y++){
+    var bh2=bodyHalf(y);
+    if(bh2>1){ put(d,CX-bh2,y+dy,skinD); put(d,CX+bh2-1,y+dy,skinD); }
+  }
+
+  /* 手臂：和躯干留 1 格缝，才读得出是「手臂」而不是「身宽」
+     行号按身体高度取比例，换体型时手臂不会跑到身外 */
+  var armD=SH(SKIN,0.86);
+  var bb=BODIES[state.body]||{};
+  var agap=(bb.armGap!=null)?bb.armGap:2;      /* 手臂离身体几格 */
+  var awid=(bb.armW!=null)?bb.armW:1;          /* 手臂最粗几格 */
+  var armTop=BODY_TOP+Math.round((BODY_BOT-BODY_TOP)*0.18);
+  var armBot=BODY_TOP+Math.round((BODY_BOT-BODY_TOP)*0.72);
+  var ah0=bodyHalf(armTop+1);      /* 手臂按肩宽垂直下垂，不跟着身体每行外扩，否则像斜鳍 */
+  for(y=armTop;y<=armBot;y++){
+    var ah=ah0;
+    var aw=(y>=armBot-2)?Math.max(2,awid):awid;
+    rect(d,CX-ah-agap-aw+1,y+dy,aw,1,armD);
+    rect(d,CX+ah+agap,y+dy,aw,1,armD);
+  }
+  var hh=bodyHalf(armBot);
+  /* 手掌要压在手臂末端上，不能凭空掉在手臂外侧 */
+  var armL=CX-hh-agap-awid+1, armR=CX+hh+agap+awid-1;
+  var hwL=armL-1, hwR=armR-1;
+  rect(d,hwL,armBot+dy,3,2,skin);
+  rect(d,hwR,armBot+dy,3,2,skin);
+  put(d,hwL,armBot+2+dy,skin); put(d,hwL+1,armBot+2+dy,skin);
+  put(d,hwR,armBot+2+dy,skin); put(d,hwR+1,armBot+2+dy,skin);
+
+  /* 腿 */
+  for(y=LEG_TOP;y<=LEG_BOT;y++){
+    rect(d,LEG_LX,y+dy-lo,LEG_W,1,skin);
+    rect(d,LEG_RX,y+dy-ro,LEG_W,1,skin);
+  }
+  rect(d,LEG_LX-1,FOOT_Y+dy-lo,LEG_W+1,2,skinD);
+  rect(d,LEG_RX,FOOT_Y+dy-ro,LEG_W+1,2,skinD);
+
+  /* 五官 */
+  var eyeRX=2.2*P.eyeSize, eyeRY=2.8*P.eyeSize;
+  var cy=EYE_CY+dy+(P.eyeY|0);
+  var gap=EYE_GAP+(P.eyeGap|0);
+  var c1=CX-gap+(P.eyeOX|0);
+  var c2=CX+gap+(P.eyeOX|0);
+  drawEyeAt(d,c1,cy,eyeRX,eyeRY);
+  drawEyeAt(d,c2,cy,eyeRX,eyeRY);
+
+  var by=cy+Math.round(eyeRY)+1;
+  var bhw=faceHalfAt(by-dy);
+  rect(d,CX-bhw+1,by,2,1,TC(BLUSH));
+  rect(d,CX+bhw-3,by,2,1,TC(BLUSH));
+
+  if(!P.noMouth){
+    var my=MOUTH_Y+dy+(P.mouthY|0);
+    var mw=Math.max(1,P.mouthW|0);
+    var mx=CX+Math.round((P.mouthOX|0)-mw/2);
+    for(x=0;x<mw;x++) put(d,mx+x,my,TC(MOUTH));
+  }
+}
+
+/* ============================================================
+   七·B、线稿复刻：按 art 像素表逐格铺
+   ------------------------------------------------------------
+   这套素体的形状是玩家一笔一笔画出来的红线，一格都不能重新算，
+   只能照抄 —— 所以它绕开 drawFront 那套"按比例生成"的骨架。
+   腿的行会跟着走路帧各自抬 1 格；眼睛另外补睫毛线和高光。
+   ============================================================ */
+function artOf(){ var b=BODIES[state.body]; return (b&&b.art)?b.art:null; }
+
+var EYE_BLOCKS=[[9,17],[18,17]];   /* art 坐标：两只眼的左上角 */
+
+function drawArt(d,dy,leg){
+  var b=BODIES[state.body], a=b&&b.art; if(!a) return;
+  var ox=Math.round((W-a.w)/2), oy=b.headTop|0;
+  var skin=TC(SKIN), skinD=TC(SKIN_D);
+  var hc=((HAIRS[state.hair]||{}).c)||'#3f3340';
+  var hair=TC(hc), hairL=SH(hc,1.26), hairD=SH(hc,0.76);
+  var legTop=LEG_TOP-oy;            /* art 里从第几行开始是腿 */
+
+  for(var j=0;j<a.h;j++){
+    var r=a.rows[j], up=(j>0?a.rows[j-1]:'');
+    for(var i=0;i<a.w;i++){
+      var c=r.charAt(i); if(c==='.') continue;
+      var px=ox+i, py=oy+j+dy;
+      /* 走路：左腿跟 leg>0 抬，右腿跟 leg<0 抬 */
+      if(j>=legTop){
+        if(i<a.w/2){ if(leg>0) py-=1; } else if(leg<0) py-=1;
+      }
+      if(c==='1'){
+        /* 紧贴头发下面那一行压暗，下巴和脸缘才不糊成一片 */
+        put(d,px,py,(up.charAt(i)==='2'?skinD:skin));
+      }else if(c==='2'){
+        var cc=hair;
+        if(j<4) cc=hairL;                 /* 头顶一抹高光 */
+        else if(j>=13) cc=hairD;          /* 刘海下缘、鬓角压暗 */
+        put(d,px,py,cc);
+      }else if(c==='3'){
+        put(d,px,py,TC(EYE_D));
+      }else if(c==='4'){
+        put(d,px,py,TC(MOUTH));
+      }
+    }
+  }
+
+  /* 眼睛：最上一行是睫毛线，左上角一格高光，不然两只眼就是两块死方块 */
+  for(var e=0;e<EYE_BLOCKS.length;e++){
+    var ex=ox+EYE_BLOCKS[e][0], ey=oy+EYE_BLOCKS[e][1]+dy;
+    put(d,ex,   ey,   TC(EYE_LINE));
+    put(d,ex+1, ey,   TC(EYE_LINE));
+    put(d,ex+2, ey,   TC(EYE_LINE));
+    put(d,ex,   ey+1, [214,208,224]);
+    put(d,ex+1, ey+3, TC(EYE_LINE));
+  }
+}
+
+/* ============================================================
+   八、侧面素体（朝右）
+   拆成四步：身体 → 头皮肤 → 头发 → 五官
+   顺序很关键：五官必须最后画，否则会被头发重新铺的皮肤盖掉
+   ============================================================ */
+function sideBody(d,dy,leg){
+  var skin=TC(SKIN), skinD=TC(SKIN_D);
+  var y;
+  var frontLift=(leg>0?1:0), backLift=(leg<0?1:0);
+
+  /* 躯干：前后厚 12 格 */
+  for(y=BODY_TOP;y<=BODY_BOT;y++){
+    var bh=sBodyAt(y);
+    if(bh>0) row(d,CX,y+dy,bh,skin);
+  }
+  for(y=BODY_TOP+1;y<=BODY_BOT;y++){
+    var bh2=sBodyAt(y);
+    if(bh2>1){ put(d,CX-bh2,y+dy,skinD); put(d,CX+bh2-1,y+dy,skinD); }
+  }
+  /* 胸腹交界压一道淡影 */
+  for(y=BODY_TOP+6;y<=BODY_BOT-1;y++){
+    var bh3=sBodyAt(y);
+    if(bh3>3) put(d,CX+bh3-3,y+dy,SH(SKIN,0.96));
+  }
+
+  /* 脖子：只 1 行 */
+  rect(d,CX-2,BODY_TOP-1+dy,4,1,skinD);
+
+  /* 手臂：垂在体前，暗两档才分得开 */
+  var armD=SH(SKIN,0.84);
+  var saTop=BODY_TOP+Math.round((BODY_BOT-BODY_TOP)*0.10);
+  var saBot=BODY_TOP+Math.round((BODY_BOT-BODY_TOP)*0.75);
+  for(y=saTop;y<=saBot;y++) rect(d,CX+3,y+dy,2,1,armD);
+  for(y=saTop;y<=saBot;y++) put(d,CX+3,y+dy,SH(SKIN,0.74));
+  rect(d,CX+3,saBot+dy,3,2,skin);        /* 手 */
+  put(d,CX+5,saBot+1+dy,skinD);
+
+  /* 腿：一后一前，走路交替抬 */
+  for(y=LEG_TOP;y<=LEG_BOT;y++){
+    rect(d,CX-4,y+dy-backLift,4,1,skin);
+    rect(d,CX+1,y+dy-frontLift,4,1,skin);
+  }
+  /* 脚：朝前伸，脚尖收一格 */
+  rect(d,CX-4,FOOT_Y+dy-backLift,5,1,skinD);
+  rect(d,CX+1,FOOT_Y+dy-frontLift,6,1,skinD);
+  rect(d,CX-3,FOOT_Y+1+dy-backLift,4,1,skinD);
+  rect(d,CX+1,FOOT_Y+1+dy-frontLift,5,1,skinD);
+}
+
+function sideHeadSkin(d,dy){
+  var skin=TC(SKIN);
+  var fringe=sideFringe();
+  for(var y=HEAD_TOP;y<=HEAD_BOT;y++){
+    var sp=sHeadAt(y);
+    if(!sp) continue;
+    if(y-HEAD_TOP < fringe) continue;       /* 刘海区全头发，不铺皮肤 */
+    var b=sideFaceBack(y);
+    if(b===null) continue;
+    for(var x=b;x<=sp[1];x++) put(d,CX+x,y+dy,skin);
+    put(d,CX+b,y+dy,SH(SKIN,0.92));         /* 脸后缘压暗，和头发分开 */
+  }
+  /* 下颌一行压暗 */
+  var spB=sHeadAt(HEAD_BOT), bB=sideFaceBack(HEAD_BOT);
+  if(spB&&bB!==null) for(var xx=bB;xx<=spB[1];xx++) put(d,CX+xx,HEAD_BOT+dy,SH(SKIN,0.88));
+}
+
+function sideFace(d,dy){
+  var y;
+  var fringe=sideFringe();
+
+  /* 眼：一只，位置跟着脸的宽度走 */
+  var cy=EYE_CY+dy+(P.eyeY|0);
+  var sp=sHeadAt(cy-dy);
+  if(sp){
+    var exc=CX+sp[1]-3+(P.eyeOX|0);
+    drawEyeAt(d,exc,cy,1.6*P.eyeSize,2.7*P.eyeSize);
+    /* 眉毛：眼睛上方两格，短 */
+    put(d,exc-1,cy-4,SH(HAIRS[state.hair].c,0.75));
+    put(d,exc,cy-4,SH(HAIRS[state.hair].c,0.75));
+    put(d,exc+1,cy-4,SH(HAIRS[state.hair].c,0.75));
+    /* 腮红 */
+    put(d,CX+sp[1]-5,cy+3,TC(BLUSH));
+    put(d,CX+sp[1]-4,cy+3,TC(BLUSH));
+  }
+
+  /* 鼻孔：鼻尖下面一点 */
+  var nsp=sHeadAt(23);
+  if(nsp){ put(d,CX+nsp[1]-1,24+dy,SH(SKIN,0.80)); }
+
+  /* 嘴：侧面只露一小截 */
+  if(!P.noMouth){
+    var my=MOUTH_Y+dy+(P.mouthY|0);
+    var msp=sHeadAt(my-dy);
+    if(msp){
+      var mw=Math.max(1,Math.round(P.mouthW*0.7));
+      var mx=CX+msp[1]-mw-Math.round((P.mouthOX|0)*0.6);
+      for(y=0;y<mw;y++) put(d,mx+y,my,TC(MOUTH));
+    }
+  }
+
+  /* 耳朵：贴在轮廓后缘之外，露一小块 */
+  var ey=EAR_Y+dy+(P.earY|0);
+  var esp=sHeadAt(ey-dy);
+  if(esp){
+    rect(d,CX+esp[0]-1,ey,2,3,TC(SKIN));
+    put(d,CX+esp[0]-1,ey+1,SH(SKIN,0.90));
+  }
+  void fringe;
+}
+
+/* ============================================================
+   九、头发（正面：后层 + 前层）
+   ============================================================ */
+var HAIRS=[
+  {id:'short', n:'短发',   c:'#3f3340', back:20, lock:16, endK:0.42},
+  {id:'twin',  n:'双马尾', c:'#6b4430', back:22, lock:18, endK:0.54},
+  {id:'long',  n:'长直发', c:'#2f2a2c', back:46, lock:24, endK:0.78},
+  {id:'bun',   n:'丸子头', c:'#8a6a4a', back:20, lock:15, endK:0.38},
+  {id:'bob',   n:'波波头', c:'#5a4a5e', back:26, lock:22, endK:0.62},
+  /* 下面三条是按参考图风格做的 */
+  {id:'neko',  n:'粉猫耳', c:'#f2b9c4', back:27, lock:20, endK:0.70, ear:'#2a2228'},
+  {id:'jelly', n:'水母头', c:'#f0b3bb', back:32, lock:14, endK:0.92},
+  {id:'none',  n:'无发',   c:'#000000', back:0,  lock:0,  endK:0, bald:1}
+];
+
+function hairBack(d,dy){
+  var h=HAIRS[state.hair];
+  if(h.bald) return;                       /* 纯素体：一根头发都不画 */
+  var c=SH(h.c,0.86), y;
+  var back=Math.round(h.back*P.hairLen);
+  /* 收窄起点、最宽半宽都按当前头高算；写死 18/12 换体型时头发会炸开 */
+  var maxHW=maxHeadHalf();
+  var knee=HEAD_TOP+Math.round(HEAD_W.length*0.55);
+  var endW=Math.round(maxHW*(h.endK||0.70));
+  for(y=HEAD_TOP-1;y<=back;y++){
+    var hw;
+    if(y<knee){ hw=headHalf(y)+1; }
+    else{
+      var span=Math.max(1,back-knee);
+      var kk=Math.min(1,(y-knee)/span);
+      hw=Math.round(maxHW-(maxHW-endW)*kk);
+    }
+    if(hw>1) row(d,CX,y+dy,hw,c);
+  }
+  if(h.id==='twin'){
+    var ty0=HEAD_TOP+Math.round(HEAD_W.length*0.42);
+    for(y=ty0;y<=Math.min(back,HEAD_BOT-2);y++){
+      var w=Math.max(2,4-Math.floor((y-ty0)/7));
+      var thw=headHalf(Math.min(y,HEAD_BOT));
+      rect(d,CX-thw-1,y+dy,w,1,c);
+      rect(d,CX+thw+1-w,y+dy,w,1,c);
+    }
+  }else if(h.id==='long'){
+    var bhL=(back>=BODY_TOP&&back<=BODY_BOT)?bodyHalf(back):bodyHalf(BODY_BOT);
+    for(var xx=CX-bhL;xx<CX+bhL;xx++) put(d,xx,back+dy,SH(h.c,0.94));
+  }else if(h.id==='jelly'){
+    /* 水母垂须：两侧各两条细丝，垂到胸前（图2 的粉发角色就是这个特征） */
+    var jw=Math.round(maxHW*0.92);          /* 落在脸外侧，不能盖脸 */
+    for(var jy=HEAD_BOT-6;jy<=BODY_TOP+6;jy++){
+      for(var jk=0;jk<2;jk++){
+        var jx=CX-jw-jk;
+        put(d,jx,jy+dy,SH(h.c,0.90));
+        put(d,2*CX-1-jx,jy+dy,SH(h.c,0.90));
+      }
+    }
+  }else if(h.id==='bun'){
+    for(y=0;y<=2;y++){
+      var ry=HEAD_TOP-3+y;
+      if(ry>=1) row(d,CX,ry+dy,2,c);
+    }
+    if(HEAD_TOP-2>=1) put(d,CX-1,HEAD_TOP-2+dy,SH(h.c,1.18));
+  }
+}
+
+function hairFront(d,dy){
+  var h=HAIRS[state.hair];
+  if(h.bald) return;                       /* 纯素体：一根头发都不画 */
+  var c=TC(h.c), cd=SH(h.c,0.78), cl=SH(h.c,1.22);
+  var y,x,hw,ax;
+
+  var fringe=Math.round(HEAD_W.length*0.36)+(P.hairY|0);   /* 按头高算，小头不会被刘海压住眼睛 */
+  if(fringe<2) fringe=2;
+  if(fringe>HEAD_BOT-9) fringe=HEAD_BOT-9;
+
+  /* 1) 刘海：每列单独算深度，人字分叉 */
+  var dip=(BODIES[state.body]&&BODIES[state.body].fringeDip)?-1:1;
+  for(x=-17;x<=17;x++){
+    var wav=dip*(Math.round(Math.abs(x)*0.26)+Math.round(Math.sin(x*0.7)*0.5));
+    var dep=HEAD_TOP+fringe+wav;
+    for(y=HEAD_TOP;y<=dep;y++){
+      if(Math.abs(x+0.5)>headHalf(y)) continue;
+      put(d,CX+x,y+dy,c);
+    }
+  }
+
+  /* 2) 鬓发：脸区之外补成头发 */
+  var lockY=Math.round(h.lock*P.hairLen)+4;
+  for(y=HEAD_TOP+2;y<=HEAD_BOT;y++){
+    hw=headHalf(y);
+    if(hw<2) continue;
+    var fh=faceHalfAt(y);
+    var cc=(y>lockY)?SH(h.c,0.88):c;
+    for(x=-hw;x<hw;x++){
+      ax=Math.abs(x+0.5);
+      if(ax>=fh) put(d,CX+x,y+dy,cc);
+    }
+  }
+
+  /* 3) 刘海下沿暗边（必须在鬓发之后） */
+  for(x=-17;x<=17;x++){
+    var wav2=dip*(Math.round(Math.abs(x)*0.26)+Math.round(Math.sin(x*0.7)*0.5));
+    var dep2=HEAD_TOP+fringe+wav2;
+    if(Math.abs(x+0.5)<=headHalf(dep2)) put(d,CX+x,dep2+dy,cd);
+    if(Math.abs(x+0.5)<=headHalf(dep2+1)) put(d,CX+x,dep2+1+dy,SH(h.c,0.90));
+  }
+
+  /* 3.1) 头顶分缝 */
+  for(y=HEAD_TOP+1;y<=HEAD_TOP+5;y++){
+    if(y+dy<HEAD_TOP+fringe) put(d,CX,y+dy,SH(h.c,0.86));
+  }
+  /* 3.2) 外缘暗边 */
+  for(y=HEAD_TOP+2;y<=HEAD_BOT-1;y++){
+    hw=headHalf(y);
+    if(hw<2) continue;
+    put(d,CX-hw,y+dy,cd);
+    put(d,CX+hw-1,y+dy,cd);
+  }
+  /* 3.3) 发丝斜线 */
+  var strand=SH(h.c,0.82);
+  for(var k2=0;k2<3;k2++){
+    var sx0=CX+1+(k2===0?-4:(k2===1?2:6));
+    for(var q=0;q<6;q++){
+      var yy=HEAD_TOP+2+q;
+      var xx2=sx0+Math.round(q*0.55)*(k2===0?-1:1);
+      if(yy+dy<HEAD_TOP+fringe && Math.abs(xx2-CX)<=headHalf(yy)) put(d,xx2,yy+dy,strand);
+    }
+  }
+  /* 4) 高光：按头宽比例摆，窄头不会甩到头外 */
+  var mx=maxHeadHalf();
+  var hx0=CX-Math.round(mx*0.52);
+  put(d,hx0,HEAD_TOP+1+dy,cl);
+  put(d,hx0+1,HEAD_TOP+2+dy,cl);
+  put(d,hx0+2,HEAD_TOP+3+dy,cl);
+  if(h.id==='long'||h.id==='bob'||h.id==='jelly'){
+    put(d,CX+Math.round(mx*0.58),HEAD_TOP+3+dy,cl);
+    put(d,CX+Math.round(mx*0.66),HEAD_TOP+4+dy,cl);
+  }
+  /* 5) 发梢 */
+  var back=Math.round(h.back*P.hairLen);
+  if(back>HEAD_BOT){
+    var endW=Math.max(6,mx-Math.round((back-HEAD_BOT)*0.5));
+    for(x=-endW;x<endW;x++) put(d,CX+x,back+dy,SH(h.c,0.92));
+  }
+  /* 6) 猫耳：图1 那种，黑的从粉发里冒出来 */
+  if(h.ear) catEar(d,dy,TC(h.ear),c);
+}
+
+/* 猫耳：左右各一。顶窄底宽、越往下越往外（图1 就是往外撇的） */
+function catEar(d,dy,ec,ic){
+  var m=maxHeadHalf();
+  var base=Math.round(m*0.45);        /* 耳根离中线多远 */
+  var eh=Math.max(4,Math.round(m*0.42));
+  for(var k=0;k<eh;k++){
+    var yy=HEAD_TOP-eh+k;
+    if(yy<0) continue;
+    var w=2+Math.round(k*0.50*eh/5);
+    var out=Math.round(k*0.42);       /* 往下往外撇 */
+    var right=CX-base-out;            /* 左耳内缘 */
+    for(var i=0;i<w;i++){
+      var xl=right-w+1+i;
+      put(d,xl,yy+dy,ec);
+      put(d,2*CX-1-xl,yy+dy,ec);
+    }
+  }
+  /* 耳根内侧点一格发色，别整只耳朵死黑一团 */
+  var bx=CX-base+1;
+  var by=HEAD_TOP-2;
+  if(by>=0){ put(d,bx,by+dy,ic); put(d,2*CX-1-bx,by+dy,ic); }
+}
+
+/* ============================================================
+   十、头发（侧面）
+   只负责「铺头发」，皮肤和五官由 sideHeadSkin / sideFace 负责。
+   调用顺序：sideBody → sideHeadSkin → hairSide → sideFace
+   ============================================================ */
+function hairSide(d,dy){
+  var h=HAIRS[state.hair];
+  var c=TC(h.c), cd=SH(h.c,0.80), cl=SH(h.c,1.22);
+  var y,x;
+  var fringe=sideFringe();
+  var back=Math.round(h.back*P.hairLen);
+
+  /* 1) 上半头：刘海区整行铺；刘海以下只铺到脸的后缘 */
+  for(y=HEAD_TOP;y<=HEAD_BOT;y++){
+    var sp=sHeadAt(y);
+    if(!sp) continue;
+    var k=y-HEAD_TOP, end;
+    if(k<fringe) end=sp[1]+1;
+    else{
+      var b=sideFaceBack(y);
+      if(b===null) continue;
+      end=b;
+    }
+    if(end<=sp[0]) continue;
+    for(x=sp[0];x<end;x++) put(d,CX+x,y+dy,c);
+  }
+
+  /* 2) 刘海下沿：压一道暗边，读出发片厚度 */
+  var fy=HEAD_TOP+fringe-1;
+  var fsp=sHeadAt(fy);
+  if(fsp) for(x=fsp[0];x<=fsp[1];x++) put(d,CX+x,fy+dy,cd);
+
+  /* 3) 后脑外缘压暗 */
+  for(y=HEAD_TOP+2;y<=HEAD_BOT-1;y++){
+    var sp4=sHeadAt(y);
+    if(!sp4) continue;
+    put(d,CX+sp4[0],y+dy,cd);
+  }
+
+  /* 4) 垂下的后发：从后脑最宽处贴着往下垂 */
+  if(back>HEAD_BOT){
+    var endW=(h.id==='long')?5:((h.id==='bob')?4:3);
+    for(y=21;y<=back;y++){
+      var kk=Math.min(1,(y-21)/Math.max(1,back-21));
+      var w=Math.max(2,Math.round(2+(endW-2)*kk));
+      for(x=0;x<w;x++) put(d,CX-11+x,y+dy,c);
+    }
+    var w2=Math.max(2,endW-1);
+    for(x=0;x<w2;x++) put(d,CX-11+x,back+dy,SH(h.c,0.92));
+  }
+
+  /* 5) 款式差异 */
+  if(h.id==='twin'){
+    for(y=14;y<=Math.min(back,30);y++){
+      var w3=Math.max(2,4-Math.floor((y-14)/8));
+      for(x=0;x<w3;x++) put(d,CX-13+x,y+dy,c);
+    }
+  }else if(h.id==='bun'){
+    var by0=HEAD_TOP-4;
+    for(y=0;y<=3;y++){
+      var bwv=(y===0||y===3)?2:3;
+      var ry=by0+y;
+      if(ry>=1) row(d,CX-4,ry+dy,bwv,c);
+    }
+    if(by0+1>=1) put(d,CX-5,by0+1+dy,cl);
+  }
+
+  /* 6) 发丝高光：左后方斜着三笔 */
+  put(d,CX-8,HEAD_TOP+2+dy,cl);
+  put(d,CX-7,HEAD_TOP+3+dy,cl);
+  put(d,CX-6,HEAD_TOP+4+dy,cl);
+
+}
+
+/* ============================================================
+   十一、描边
+   ============================================================ */
+function outline(d){
+  var src=new Uint8ClampedArray(d);
+  for(var y=0;y<H;y++) for(var x=0;x<W;x++){
+    var i=(y*W+x)*4;
+    if(src[i+3])continue;
+    var nb=null;
+    if(x>0     && src[i-1])        nb=[src[i-4],src[i-3],src[i-2]];
+    else if(x<W-1 && src[i+7])     nb=[src[i+4],src[i+5],src[i+6]];
+    else if(y>0   && src[i-W*4+3]) nb=[src[i-W*4],src[i-W*4+1],src[i-W*4+2]];
+    else if(y<H-1 && src[i+W*4+3]) nb=[src[i+W*4],src[i+W*4+1],src[i+W*4+2]];
+    if(nb){
+      d[i]  =Math.round(nb[0]*0.68);
+      d[i+1]=Math.round(nb[1]*0.68);
+      d[i+2]=Math.round(nb[2]*0.68);
+      d[i+3]=255;
+    }
+  }
+}
+
+/* ============================================================
+   十二、手绘层 + 挖空遮罩（三个视图各一套，互不干扰）
+   ------------------------------------------------------------
+   正面画的东西侧面就该不一样 —— 所以每个方向存自己的一套像素，
+   撤销/重做栈也各记各的。切视图不影响别的视图的画。
+   ============================================================ */
+function newLayer(){ return {hand:buf(W,H), mask:buf(W,H), undo:[], redo:[]}; }
+var LAYER={down:newLayer(), right:newLayer(), left:newLayer()};
+var MAX_UNDO=50;
+
+/* 取当前视图的图层 */
+function L(){ return LAYER[state.dir]||LAYER.down; }
+function handBuf(){ return L().hand; }
+function maskBuf(){ return L().mask; }
+
+function snap(){
+  var l=L();
+  l.undo.push({h:new Uint8ClampedArray(l.hand), m:new Uint8ClampedArray(l.mask)});
+  if(l.undo.length>MAX_UNDO) l.undo.shift();
+  l.redo.length=0;
+}
+function restore(s){
+  var l=L();
+  l.hand=new Uint8ClampedArray(s.h);
+  l.mask=new Uint8ClampedArray(s.m);
+  render();
+}
+function doUndo(){
+  var l=L();
+  if(!l.undo.length) return;
+  l.redo.push({h:new Uint8ClampedArray(l.hand), m:new Uint8ClampedArray(l.mask)});
+  restore(l.undo.pop());
+}
+function doRedo(){
+  var l=L();
+  if(!l.redo.length) return;
+  l.undo.push({h:new Uint8ClampedArray(l.hand), m:new Uint8ClampedArray(l.mask)});
+  restore(l.redo.pop());
+}
+function clearHand(){
+  snap(); L().hand=buf(W,H); render();
+}
+function clearMask(){
+  snap(); L().mask=buf(W,H); render();
+}
+
+function blendHand(d,hb){
+  for(var i=0;i<W*H*4;i+=4){
+    if(!hb[i+3]) continue;
+    d[i]=hb[i]; d[i+1]=hb[i+1]; d[i+2]=hb[i+2]; d[i+3]=255;
+  }
+}
+function applyMask(d,mb){
+  for(var i=0;i<W*H*4;i+=4){
+    if(mb[i+3]) d[i+3]=0;
+  }
+}
+
+/* ============================================================
+   十三、合成
+   ============================================================ */
+var FR=[{dy:0,leg:0},{dy:-1,leg:1},{dy:0,leg:0},{dy:-1,leg:-1}];
+var state={hair:0,walk:false,frame:0,noEdge:true,dir:'down',body:'sketch'};
+
+function frameOf(){ return state.walk?FR[state.frame]:{dy:0,leg:0}; }
+
+function compose(dir,f){
+  var d=buf(W,H);
+  var lay=LAYER[dir]||LAYER.down;
+  if(dir==='down'){
+    /* 有 art 的素体（红线复刻）直接照表铺，不跑参数化骨架 */
+    if(artOf()){
+      drawArt(d,f.dy,f.leg);
+    }else{
+      hairBack(d,f.dy);
+      drawFront(d,f.dy,f.leg);
+      hairFront(d,f.dy);
+    }
+  }else{
+    /* 四步顺序不能换：身体 → 头皮肤 → 头发 → 五官（五官必须最后） */
+    sideBody(d,f.dy,f.leg);
+    sideHeadSkin(d,f.dy);
+    hairSide(d,f.dy);
+    sideFace(d,f.dy);
+    /* 左视 = 侧影朝左。人的左右两侧本来就对称，所以骨架镜像；
+       但笔迹是各视图自己的一套，画在左视上的东西不会跑到右视去。 */
+    if(dir==='left') flipX(d);
+  }
+  blendHand(d,lay.hand);
+  if(state.noEdge) outline(d);
+  applyMask(d,lay.mask);
+  return d;
+}
+
+/* ============================================================
+   十四、画布 / 标尺 / 三视图
+   ============================================================ */
+var cv=document.getElementById('view');
+var ov=document.getElementById('ov');
+var rxc=document.getElementById('rx');
+var ryc=document.getElementById('ry');
+var ctx=cv.getContext('2d');
+
+var CELL=11;
+var showGrid=true, showRuler=true;
+var DPR=Math.min(2, window.devicePixelRatio||1);
+
+var VW=[];  /* 三视图 */
+document.querySelectorAll('#views .vw').forEach(function(el){
+  VW.push({el:el, dir:el.getAttribute('data-dir'), cv:el.querySelector('canvas')});
+});
+
+function drawTo(canvas,d){
+  var c=canvas.getContext('2d');
+  var im=c.createImageData(W,H);
+  im.data.set(d);
+  c.putImageData(im,0,0);
+}
+
+function sizeCanvas(){
+  cv.style.width=(W*CELL)+'px';
+  cv.style.height=(H*CELL)+'px';
+  document.documentElement.style.setProperty('--cell',CELL+'px');
+  document.getElementById('zVal').textContent=CELL;
+}
+
+function drawRulers(){
+  var cw=W*CELL, ch=H*CELL;
+  rxc.width=cw*DPR; rxc.height=18*DPR;
+  rxc.style.width=cw+'px'; rxc.style.height='18px';
+  ryc.width=22*DPR; ryc.height=ch*DPR;
+  ryc.style.width='22px'; ryc.style.height=ch+'px';
+
+  var c1=rxc.getContext('2d');
+  c1.setTransform(DPR,0,0,DPR,0,0);
+  c1.fillStyle='#ece4d3'; c1.fillRect(0,0,cw,18);
+  c1.font='9px monospace'; c1.textAlign='center'; c1.textBaseline='middle';
+  for(var i=0;i<W;i++){
+    var x=i*CELL;
+    if(i%5===0){
+      c1.fillStyle='#3b3630'; c1.fillRect(x,10,1,8);
+      c1.fillStyle='#3b3630'; c1.fillText(i, x+CELL/2, 6.5);
+    }else{
+      c1.fillStyle='#a09a88'; c1.fillRect(x+0.5,14,1,4);
+    }
+  }
+  var c2=ryc.getContext('2d');
+  c2.setTransform(DPR,0,0,DPR,0,0);
+  c2.fillStyle='#ece4d3'; c2.fillRect(0,0,22,ch);
+  c2.font='9px monospace'; c2.textAlign='center'; c2.textBaseline='middle';
+  for(var j=0;j<H;j++){
+    var y=j*CELL;
+    if(j%5===0){
+      c2.fillStyle='#3b3630'; c2.fillRect(14,y,8,1);
+      c2.fillStyle='#3b3630'; c2.fillText(j, 7, y+CELL/2);
+    }else{
+      c2.fillStyle='#a09a88'; c2.fillRect(18,y+0.5,4,1);
+    }
+  }
+}
+
+var sel=null;         /* 矩形选区 {x0,y0,x1,y1} */
+var hoverMark=null;   /* 光标所在格，点哪擦哪靠它核对 */
+var pickMark=null;    /* 吸管刚取的那一格 */
+
+function drawOverlay(){
+  var cw=W*CELL, ch=H*CELL;
+  if(ov.width!==cw*DPR || ov.height!==ch*DPR){
+    ov.width=cw*DPR; ov.height=ch*DPR;
+    ov.style.width=cw+'px'; ov.style.height=ch+'px';
+  }
+  var c=ov.getContext('2d');
+  c.setTransform(DPR,0,0,DPR,0,0);
+  c.clearRect(0,0,cw,ch);
+
+  if(showGrid){
+    for(var i=1;i<W;i++){
+      c.fillStyle=(i%5===0)?'rgba(59,54,48,.28)':'rgba(59,54,48,.11)';
+      c.fillRect(i*CELL,0,1,ch);
+    }
+    for(var j=1;j<H;j++){
+      c.fillStyle=(j%5===0)?'rgba(59,54,48,.28)':'rgba(59,54,48,.11)';
+      c.fillRect(0,j*CELL,cw,1);
+    }
+  }
+  /* 悬停格：单个格子高亮，所见即所落笔 */
+  if(hoverMark){
+    c.fillStyle='rgba(42,40,35,.11)';
+    c.fillRect(hoverMark.x*CELL,hoverMark.y*CELL,CELL,CELL);
+    c.strokeStyle='rgba(42,40,35,.62)'; c.lineWidth=1;
+    c.strokeRect(hoverMark.x*CELL+0.5,hoverMark.y*CELL+0.5,CELL-1,CELL-1);
+  }
+  /* 吸管取到的格子 */
+  if(pickMark){
+    c.fillStyle='rgba(168,97,94,.28)';
+    c.fillRect(pickMark.x*CELL,pickMark.y*CELL,CELL,CELL);
+    c.strokeStyle='#a8615e'; c.lineWidth=2;
+    c.strokeRect(pickMark.x*CELL+1,pickMark.y*CELL+1,CELL-2,CELL-2);
+  }
+  if(sel){
+    var x0=Math.min(sel.x0,sel.x1), x1=Math.max(sel.x0,sel.x1);
+    var y0=Math.min(sel.y0,sel.y1), y1=Math.max(sel.y0,sel.y1);
+    var w=(x1-x0+1)*CELL, h=(y1-y0+1)*CELL;
+    c.fillStyle='rgba(168,97,94,.22)';
+    c.fillRect(x0*CELL,y0*CELL,w,h);
+    c.strokeStyle='#a8615e'; c.lineWidth=1.5;
+    c.strokeRect(x0*CELL+0.75,y0*CELL+0.75,w-1.5,h-1.5);
+  }
+}
+
+function render(){
+  var f=frameOf();
+  drawTo(cv, compose(state.dir,f));
+  VW.forEach(function(v){ drawTo(v.cv, compose(v.dir,f)); });
+  drawOverlay();
+  updateRatio();
+}
+
+function updateRatio(){
+  /* 只算实际占用的行：头 4..31，脚底到 50 */
+  var total=(FOOT_Y+2)-HEAD_TOP;
+  var headPct=Math.round((HEAD_BOT-HEAD_TOP+1)/total*100);
+  var bn=BODIES[state.body]?BODIES[state.body].n:'';
+  document.getElementById('ratio').innerHTML=
+    '<span style="color:var(--ac)">'+bn+'</span> · 头 <b>'+headPct+'%</b> · 身体+四肢 <b>'+(100-headPct)+'%</b>'+
+    ' <span style="color:var(--ink3)">（'+total+' 行）</span>';
+}
+
+/* ============================================================
+   十五、坐标换算 / 落笔
+   ============================================================ */
+var tool={mode:'pen',size:1,color:'#3f3340'};
+var painting=false, dragStart=null;
+
+function cellAt(e){
+  var r=ov.getBoundingClientRect();
+  var x=Math.floor((e.clientX-r.left)/(r.width/W));
+  var y=Math.floor((e.clientY-r.top)/(r.height/H));
+  if(x<0)x=0; if(x>=W)x=W-1;
+  if(y<0)y=0; if(y>=H)y=H-1;
+  return {x:x,y:y};
+}
+
+/* 光标位置 HUD：显示格坐标 + 该格颜色，点哪擦哪一眼能核对 */
+function updateHud(p){
+  var el=document.getElementById('hud');
+  if(!p){ el.textContent='格 —'; return; }
+  var px=ctx.getImageData(p.x,p.y,1,1).data;
+  el.textContent='格 '+p.x+','+p.y+(px[3]?' · '+hex2([px[0],px[1],px[2]]):' · 透明');
+}
+
+/* 吸管反馈：光标旁弹一个色块 + 该格打框 */
+var pickMark=null;
+function showPick(hex,x,y,label){
+  var t=document.getElementById('pickTip');
+  t.innerHTML='<i style="background:'+hex+'"></i>'+(label||('已取 '+hex));
+  t.style.left=Math.min(window.innerWidth-118,x+16)+'px';
+  t.style.top=Math.min(window.innerHeight-34,y+16)+'px';
+  t.classList.add('show');
+  clearTimeout(showPick._t);
+  showPick._t=setTimeout(function(){ t.classList.remove('show'); },1100);
+}
+
+/* 一个点：写画笔层并清掉该格遮罩 */
+function stampDot(hb,mb,px,py,erase){
+  if(px<0||py<0||px>=W||py>=H) return;
+  if(erase){
+    putA(mb,px,py,[0,0,0],255);
+    putA(hb,px,py,[0,0,0],0);
+  }else{
+    putA(hb,px,py,TC(tool.color),255);
+    putA(mb,px,py,[0,0,0],0);
+  }
+}
+function stamp(x,y,erase){
+  var hb=handBuf(), mb=maskBuf();
+  var n=tool.size, off=Math.floor((n-1)/2);
+  var sym=symNow();
+  for(var j=0;j<n;j++) for(var i=0;i<n;i++){
+    var px=x-off+i, py=y-off+j;
+    stampDot(hb,mb,px,py,erase);
+    if(sym) stampDot(hb,mb,W-1-px,py,erase);   /* 左右镜像 */
+  }
+  render();
+}
+
+/* 矩形落笔 */
+function stampRect(x0,y0,x1,y1,erase){
+  var hb=handBuf(), mb=maskBuf();
+  var ax=Math.min(x0,x1), bx=Math.max(x0,x1);
+  var ay=Math.min(y0,y1), by=Math.max(y0,y1);
+  var sym=symNow();
+  for(var y=ay;y<=by;y++) for(var x=ax;x<=bx;x++){
+    stampDot(hb,mb,x,y,erase);
+    if(sym) stampDot(hb,mb,W-1-x,y,erase);
+  }
+  render();
+}
+
+/* 油漆桶：按最终合成图的颜色做 4 邻域连通 */
+function floodFill(x,y){
+  var f=frameOf();
+  var d=compose(state.dir,f);
+  var idx=(y*W+x)*4;
+  var r0=d[idx],g0=d[idx+1],b0=d[idx+2],a0=d[idx+3];
+  var hb=handBuf(), mb=maskBuf();
+  var erase=(tool.mode==='fillE');
+  var seen=new Uint8Array(W*H);
+  var st=[x+y*W];
+  var hit=[];
+  while(st.length){
+    var p=st.pop();
+    if(p<0||p>=W*H) continue;
+    if(seen[p]) continue;
+    seen[p]=1;
+    var i2=p*4;
+    if(d[i2]!==r0||d[i2+1]!==g0||d[i2+2]!==b0||d[i2+3]!==a0) continue;
+    hit.push(p);
+    var px=p%W, py=(p-px)/W;
+    if(px>0) st.push(p-1);
+    if(px<W-1) st.push(p+1);
+    if(py>0) st.push(p-W);
+    if(py<H-1) st.push(p+W);
+  }
+  if(!hit.length) return;
+  snap();
+  hit.forEach(function(p){
+    var px=p%W, py=(p-px)/W;
+    if(erase){ putA(mb,px,py,[0,0,0],255); putA(hb,px,py,[0,0,0],0); }
+    else { putA(hb,px,py,TC(tool.color),255); putA(mb,px,py,[0,0,0],0); }
+  });
+  render();
+}
+
+/* ============================================================
+   十六、指针事件
+   ============================================================ */
+ov.addEventListener('pointerdown',function(e){
+  if(e.button!==0 && e.pointerType==='mouse') return;
+  e.preventDefault();
+  try{ ov.setPointerCapture(e.pointerId); }catch(_){}
+  var p=cellAt(e);
+
+  if(tool.mode==='pick'){
+    var d0=compose(state.dir,frameOf());
+    var i0=(p.y*W+p.x)*4;
+    if(d0[i0+3]){
+      var hx=hex2([d0[i0],d0[i0+1],d0[i0+2]]);
+      setColor(hx);
+      showPick(hx,e.clientX,e.clientY);
+    }else{
+      showPick('#ffffff',e.clientX,e.clientY,'这一格是透明的');
+    }
+    pickMark={x:p.x,y:p.y};
+    drawOverlay();
+    clearTimeout(showPick._m);
+    showPick._m=setTimeout(function(){ pickMark=null; drawOverlay(); },1100);
+    return;
+  }
+  if(tool.mode==='fill'||tool.mode==='fillE'){
+    floodFill(p.x,p.y);
+    return;
+  }
+  if(tool.mode==='rectF'||tool.mode==='rectE'){
+    painting=true;
+    dragStart=p;
+    sel={x0:p.x,y0:p.y,x1:p.x,y1:p.y};
+    drawOverlay();
+    return;
+  }
+  /* pen / eraser */
+  painting=true;
+  snap();
+  stamp(p.x,p.y, tool.mode==='eraser');
+});
+
+ov.addEventListener('pointermove',function(e){
+  var p=cellAt(e);
+  updateHud(p);
+  if(!painting){
+    hoverMark=p;
+    drawOverlay();
+    return;
+  }
+  e.preventDefault();
+  if(sel){
+    sel.x1=p.x; sel.y1=p.y;
+    drawOverlay();
+    return;
+  }
+  stamp(p.x,p.y, tool.mode==='eraser');
+});
+ov.addEventListener('pointerleave',function(){
+  updateHud(null); hoverMark=null; drawOverlay();
+});
+
+function endDrag(e){
+  if(!painting) return;
+  painting=false;
+  if(sel){
+    snap();
+    stampRect(sel.x0,sel.y0,sel.x1,sel.y1, tool.mode==='rectE');
+    sel=null;
+    drawOverlay();
+  }
+  try{ ov.releasePointerCapture(e.pointerId); }catch(_){}
+}
+ov.addEventListener('pointerup',endDrag);
+ov.addEventListener('pointercancel',function(){ painting=false; sel=null; drawOverlay(); });
+
+/* ============================================================
+   十七、工具按钮
+   ============================================================ */
+var MODES=['pen','eraser','rectF','rectE','pick','fill','fillE'];
+var MODE_BTN={pen:'tPen',eraser:'tEraser',rectF:'tRectF',rectE:'tRectE',
+              pick:'tPick',fill:'tFill',fillE:'tFillE'};
+
+function setMode(m){
+  tool.mode=m;
+  MODES.forEach(function(k){
+    var b=document.getElementById(MODE_BTN[k]);
+    if(b) b.className=(k===m)?'on':'';
+  });
+  ov.style.cursor=(m==='pick')?'copy':(m==='fill'||m==='fillE'?'cell':'crosshair');
+  refreshSym();      /* 画笔和橡皮各有各的对称设置，切工具要跟着换显示 */
+}
+MODES.forEach(function(m){
+  var el=document.getElementById(MODE_BTN[m]);
+  if(el) el.onclick=function(){ setMode(m); };
+});
+
+/* 笔尖 */
+document.querySelectorAll('.sz').forEach(function(b){
+  b.onclick=function(){
+    tool.size=parseInt(b.getAttribute('data-n'),10);
+    document.querySelectorAll('.sz').forEach(function(x){ x.className='sz'; });
+    b.className='sz on';
+  };
+});
+
+/* 对称：画笔和橡皮各记各的
+   —— 这样「画笔左右对称、橡皮只擦一边」可以同时成立 */
+var SYM_PAINT=true, SYM_ERASE=false;
+
+function isEraseTool(m){ return m==='eraser'||m==='rectE'||m==='fillE'; }
+function symNow(){ return isEraseTool(tool.mode)?SYM_ERASE:SYM_PAINT; }
+function refreshSym(){
+  var b=document.getElementById('bSym');
+  var on=symNow();
+  b.className=on?'on':'';
+  b.textContent=on?'⇋ 对称：开':'✕ 对称：关';
+  document.getElementById('symTag').textContent=isEraseTool(tool.mode)?'（橡皮）':'（画笔）';
+}
+document.getElementById('bSym').onclick=function(){
+  if(isEraseTool(tool.mode)) SYM_ERASE=!SYM_ERASE;
+  else SYM_PAINT=!SYM_PAINT;
+  refreshSym();
+};
+
+document.getElementById('bUndo').onclick=doUndo;
+document.getElementById('bRedo').onclick=doRedo;
+document.getElementById('bClearHand').onclick=clearHand;
+document.getElementById('bClearMask').onclick=clearMask;
+
+/* ============================================================
+   十八、调色板
+   ============================================================ */
+var PALETTE=[
+  '#2b2630','#3f3340','#544c5c','#6b4430','#8a6a4a','#a8825c',
+  '#c9a07a','#f7d9c1','#e0b294','#c98d78','#e8c4bb','#c8848a',
+  '#a85c68','#e9e2d2','#cbd6dc','#9fb3c8','#7d9478','#5f7a5c',
+  '#c9a08a','#9a7d86','#6d7482','#3d3532','#ffffff','#000000'
+];
+var palBox=document.getElementById('pal');
+PALETTE.forEach(function(c){
+  var b=document.createElement('button');
+  b.className='chip'+(c===tool.color?' on':'');
+  b.style.background=c;
+  b.title=c;
+  b.onclick=function(){ setColor(c); };
+  palBox.appendChild(b);
+});
+
+function setColor(hexUp){
+  var low=hexUp.toLowerCase();
+  tool.color=low;
+  document.getElementById('penColor').value=low;
+  document.getElementById('curBox').style.background=low;
+  document.getElementById('curHex').textContent=hexUp.toUpperCase();
+  Array.prototype.forEach.call(palBox.children,function(b){
+    b.className='chip'+(b.title.toLowerCase()===low?' on':'');
+  });
+}
+document.getElementById('penColor').oninput=function(){
+  setColor(this.value.toUpperCase());
+};
+
+/* ============================================================
+   十九、缩放 / 网格 / 标尺 / 描边
+   ============================================================ */
+document.getElementById('zIn').onclick=function(){
+  if(CELL<20){ CELL++; sizeCanvas(); drawRulers(); drawOverlay(); }
+};
+document.getElementById('zOut').onclick=function(){
+  if(CELL>5){ CELL--; sizeCanvas(); drawRulers(); drawOverlay(); }
+};
+document.getElementById('bGrid').onclick=function(){
+  showGrid=!showGrid; this.className=showGrid?'on':''; drawOverlay();
+};
+document.getElementById('bRuler').onclick=function(){
+  showRuler=!showRuler; this.className=showRuler?'on':'';
+  var show=showRuler?'block':'none';
+  rxc.style.display=show; ryc.style.display=show;
+};
+document.getElementById('bEdge').onclick=function(){
+  state.noEdge=!state.noEdge;
+  this.className=state.noEdge?'on':'';
+  render();
+};
+
+/* ============================================================
+   二十、三视图切换方向
+   ============================================================ */
+var DIR_NAME={down:'正面', left:'左侧', right:'右侧'};
+function updateDirTag(){
+  var t=document.getElementById('dirTag');
+  if(t) t.textContent='画：'+(DIR_NAME[state.dir]||'正面');
+}
+VW.forEach(function(v){
+  v.el.onclick=function(){
+    VW.forEach(function(o){ o.el.className='vw'; });
+    v.el.className='vw on';
+    state.dir=v.dir;
+    sel=null;
+    updateDirTag();
+    render();
+  };
+});
+
+/* ============================================================
+   二十一、滑块
+   ============================================================ */
+var SL_MAP=[];
+function bindSl(id,vid,key,fmt){
+  var el=document.getElementById(id), out=document.getElementById(vid);
+  function upd(){
+    var v=parseFloat(el.value);
+    P[key]=v;
+    out.textContent=fmt?fmt(v):v;
+    render();
+  }
+  el.oninput=upd;
+  SL_MAP.push({el:el,upd:upd,key:key});
+  return upd;
+}
+bindSl('sFaceW','vFaceW','faceW',function(v){return v.toFixed(2);});
+bindSl('sHairY','vHairY','hairY');
+bindSl('sHairLen','vHairLen','hairLen',function(v){return v.toFixed(1);});
+bindSl('sEyeY','vEyeY','eyeY');
+bindSl('sEyeOX','vEyeOX','eyeOX');
+bindSl('sEyeGap','vEyeGap','eyeGap');
+bindSl('sEyeSize','vEyeSize','eyeSize',function(v){return v.toFixed(1);});
+bindSl('sMouthY','vMouthY','mouthY');
+bindSl('sMouthOX','vMouthOX','mouthOX');
+bindSl('sMouthW','vMouthW','mouthW');
+bindSl('sEarY','vEarY','earY');
+
+/* 微调按钮 */
+document.querySelectorAll('.mi').forEach(function(b){
+  b.onclick=function(){
+    var k=b.getAttribute('data-k');
+    var d=parseFloat(b.getAttribute('data-d'));
+    var it=SL_MAP.filter(function(o){return o.key===k;})[0];
+    if(!it) return;
+    var el=it.el;
+    var v=parseFloat(el.value)+d;
+    var mn=parseFloat(el.min), mx=parseFloat(el.max);
+    if(v<mn)v=mn; if(v>mx)v=mx;
+    el.value=v;
+    it.upd();
+  };
+});
+
+/* ============================================================
+   二十二、发型 / 动作 / 导出
+   ============================================================ */
+var hairBox=document.getElementById('hairBox');
+function buildHair(){
+  hairBox.innerHTML='';
+  HAIRS.forEach(function(h,idx){
+    var b=document.createElement('button');
+    b.className=(state.hair===idx)?'on':'';
+    b.innerHTML='<i style="background:'+h.c+'"></i>'+h.n;
+    b.onclick=function(){ state.hair=idx; buildHair(); render(); };
+    hairBox.appendChild(b);
+  });
+}
+
+/* 素体肤色：白 → 黑，7 档。a 是亮部，b 是暗部（阴影/脚底用） */
+var SKINS=[
+  {n:'瓷白', a:'#fbeee4', b:'#e8cdba'},
+  {n:'冷白', a:'#f5e0cf', b:'#ddbca6'},
+  {n:'奶白', a:'#f0cbaf', b:'#d9a888'},
+  {n:'蜜色', a:'#dfa97c', b:'#c08a58'},
+  {n:'麦色', a:'#c08455', b:'#9e683e'},
+  {n:'棕',   a:'#8d5c37', b:'#6b4426'},
+  {n:'深棕', a:'#5e3a23', b:'#452a19'}
+];
+var skinIdx=2;
+
+function buildSkin(){
+  var box=document.getElementById('skinBox');
+  box.innerHTML='';
+  SKINS.forEach(function(s,i){
+    var b=document.createElement('button');
+    b.className=(i===skinIdx)?'on':'';
+    b.style.background=s.a;
+    b.title=s.n+' · '+s.a;
+    b.onclick=function(){
+      skinIdx=i; SKIN=s.a; SKIN_D=s.b;
+      buildSkin(); render();
+    };
+    box.appendChild(b);
+  });
+}
+document.getElementById('bIdle').onclick=function(){
+  state.walk=false; this.className='on';
+  document.getElementById('bWalk').className='';
+  render();
+};
+document.getElementById('bWalk').onclick=function(){
+  state.walk=true; this.className='on';
+  document.getElementById('bIdle').className='';
+  render();
+};
+document.getElementById('bNoMouth').onclick=function(){
+  P.noMouth=!P.noMouth;
+  this.className=P.noMouth?'on':'';
+  render();
+};
+document.getElementById('bReset').onclick=function(){
+  P.faceW=1;P.hairY=0;P.hairLen=1;P.eyeY=0;P.eyeOX=0;P.eyeGap=0;P.eyeSize=1;
+  P.mouthY=0;P.mouthOX=0;P.mouthW=3;P.earY=0;P.noMouth=false;
+  SL_MAP.forEach(function(s){ s.el.value=s.el.defaultValue; s.upd(); });
+  document.getElementById('bNoMouth').className='';
+  render();
+};
+document.getElementById('bPng').onclick=function(){
+  var a=document.createElement('a');
+  a.download='doll_'+state.dir+'_'+(state.walk?'walk':'idle')+'.png';
+  a.href=cv.toDataURL('image/png');
+  a.click();
+};
+document.getElementById('bParam').onclick=function(){
+  var txt=JSON.stringify({P:P,hair:state.hair});
+  if(navigator.clipboard) navigator.clipboard.writeText(txt);
+  this.textContent='已复制';
+  var self=this;
+  setTimeout(function(){ self.textContent='复制参数'; },1200);
+};
+
+setInterval(function(){
+  if(state.walk){ state.frame=(state.frame+1)%4; render(); }
+},130);
+
+/* ============================================================
+   二十三、URL 参数
+   ============================================================ */
+(function(){
+  var q=location.search; if(!q) return;
+  function gi(k,d){ var m=q.match(new RegExp('[?&]'+k+'=(\\d)')); return m?parseInt(m[1]):d; }
+  state.hair=gi('hair',state.hair);
+  if(q.indexOf('walk=1')>=0) state.walk=true;
+  var mb=q.match(/[?&]body=(\w+)/);
+  if(mb && BODIES[mb[1]]) state.body=mb[1];
+  if(q.indexOf('dir=left')>=0) state.dir='left';
+  if(q.indexOf('dir=right')>=0) state.dir='right';
+  if(q.indexOf('noedge=1')>=0) state.noEdge=false;
+  if(q.indexOf('cell=')>=0){
+    var mm=q.match(/[?&]cell=(\d+)/);
+    if(mm) CELL=Math.max(5,Math.min(20,parseInt(mm[1],10)));
+  }
+})();
+
+/* ============================================================
+   二十四、启动
+   ============================================================ */
+var bodyRow=document.getElementById('bodyRow');
+function buildBody(){
+  bodyRow.innerHTML='';
+  Object.keys(BODIES).forEach(function(k){
+    var b=document.createElement('button');
+    b.className=(state.body===k)?'on':'';
+    b.textContent=BODIES[k].n;
+    b.onclick=function(){ applyBody(k); buildBody(); };
+    bodyRow.appendChild(b);
+  });
+}
+
+setMode('pen');
+buildBody();
+applyBody(state.body||'sketch');
+refreshSym();
+buildSkin();
+buildHair();
+sizeCanvas();
+drawRulers();
+if(state.walk){
+  document.getElementById('bWalk').className='on';
+  document.getElementById('bIdle').className='';
+}
+if(!state.noEdge) document.getElementById('bEdge').className='';
+VW.forEach(function(v){
+  v.el.className='vw'+(v.dir===state.dir?' on':'');
+});
+updateDirTag();
+render();
+
+/* ---- 像素表导出（?ascii=1）：把合成结果打成字符表，方便核对骨架 ----
+   . 透明 / h 头发 / s 肤色 / e 眼睛 / m 嘴 / l 描边暖色 / o 其他 */
+if(location.search.indexOf('ascii=1')>=0){
+  setTimeout(function(){
+    var d=compose(state.dir,frameOf());
+    var t=[];
+    for(var y=0;y<H;y++){
+      var ln='';
+      for(var x=0;x<W;x++){
+        var i=(y*W+x)*4;
+        if(!d[i+3]){ ln+='.'; continue; }
+        var r=d[i],g=d[i+1],b=d[i+2];
+        var ch='o';
+        if(r<90&&g<85&&b<95) ch='h';
+        else if(r>228&&g>190&&b>160) ch='s';
+        else if(r<130&&b>110) ch='e';
+        else if(r>170&&g<150&&b<150) ch='m';
+        else ch='l';
+        ln+=ch;
+      }
+      t.push(ln);
+    }
+    var pre=document.createElement('pre');
+    pre.id='dbg'; pre.textContent='ASCII\n'+t.join('\n');
+    document.body.appendChild(pre);
+  },120);
+}
+
+/* ---- 自测（只在 ?selftest=1 时跑）：验证「点哪擦哪」
+       用橡皮在若干格上点一下，检查「点击前不透明 → 点击后透明」
+       连同 dir=left 一起测，确保镜像视图没有二次翻转 ---- */
+if(location.search.indexOf('selftest=1')>=0){
+  setTimeout(function(){
+    setMode('eraser');
+    var r=ov.getBoundingClientRect();
+    var T=[[20,20],[26,20],[15,25],[21,40]];
+    function alphaAt(){
+      var d=compose(state.dir,frameOf());
+      return T.map(function(t){ return d[(t[1]*W+t[0])*4+3]; });
+    }
+    var before=alphaAt();
+    T.forEach(function(t){
+      var cx=r.left+(t[0]+0.5)*(r.width/W);
+      var cy=r.top+(t[1]+0.5)*(r.height/H);
+      try{
+        ov.dispatchEvent(new PointerEvent('pointerdown',{
+          clientX:cx,clientY:cy,bubbles:true,cancelable:true,
+          pointerId:1,pointerType:'mouse',button:0
+        }));
+        ov.dispatchEvent(new PointerEvent('pointerup',{
+          bubbles:true,pointerId:1,pointerType:'mouse'
+        }));
+      }catch(e){}
+    });
+    var after=alphaAt();
+    var out=[];
+    T.forEach(function(t,i){
+      var ok=(before[i]===255 && after[i]===0);
+      out.push(t[0]+','+t[1]+':'+(ok?'OK':'X('+before[i]+'→'+after[i]+')'));
+    });
+    var dv=document.createElement('div');
+    dv.id='selftestOut';
+    dv.style.cssText='position:fixed;left:0;top:0;z-index:999;background:#fff;font-size:12px';
+    dv.textContent='SELFTEST['+state.dir+'] '+out.join(' | ');
+    /* 顺带验证：三个视图的笔迹各存一套，不是同一块内存 */
+    var dq=(LAYER.down.hand!==LAYER.right.hand)&&(LAYER.down.hand!==LAYER.left.hand)
+          &&(LAYER.left.hand!==LAYER.right.hand)&&(LAYER.down.mask!==LAYER.left.mask);
+    /* 硬证据：正面点一个纯红点，右视同一格不允许出现红色 */
+    var sv=state.dir, i5=(5*W+5)*4;
+    state.dir='down';
+    var hb5=handBuf();
+    hb5[i5]=255; hb5[i5+1]=0; hb5[i5+2]=0; hb5[i5+3]=255;
+    var dDown=compose('down',{dy:0,leg:0});
+    var dRight=compose('right',{dy:0,leg:0});
+    var iso=(dDown[i5]===255 && dDown[i5+1]===0 && dDown[i5+3]===255)
+         && !(dRight[i5]===255 && dRight[i5+1]===0 && dRight[i5+2]===0 && dRight[i5+3]===255);
+    hb5[i5+3]=0;
+    state.dir=sv;
+    dv.textContent+=' | LAYER:'+(dq?'独立':'共用!')+' | 正红不串侧:'+(iso?'OK':'X');
+    document.body.appendChild(dv);
+    document.title='SELFTEST['+state.dir+'] '+out.join(' | ')+' | LAYER:'+(dq?'独立':'共用!')+' | 正红不串侧:'+(iso?'OK':'X');
+  },150);
+}
+
+/* ============================================================
+   二十五、猫（侧向四足 · 星露谷式）
+   ============================================================ */
+var CW=38,CH=26,GY=23;
+function cput(d,x,y,c){
+  x=x|0;y=y|0;
+  if(x<0||y<0||x>=CW||y>=CH)return;
+  var i=(y*CW+x)*4;
+  d[i]=c[0];d[i+1]=c[1];d[i+2]=c[2];d[i+3]=255;
+}
+function crect(d,x,y,w,h,c){ for(var j=0;j<h;j++) for(var i=0;i<w;i++) cput(d,x+i,y+j,c); }
+function eRow(cx,cy,rx,ry,y){
+  var t=(y-cy)/ry;
+  if(t<=-1||t>=1) return null;
+  var w=Math.round(rx*Math.pow(1-t*t,0.52));
+  return [Math.round(cx-w), Math.round(cx+w)];
+}
+var catState={walk:false,frame:0};
+function catLeg(d,x,top,ph,col){
+  var sx=x+Math.round(ph*1.4);
+  var lift=(ph===0)?0:1;
+  var bot=GY-lift;
+  if(bot<=top) return;
+  crect(d,sx,top,2,bot-top,col);
+  crect(d,sx,bot,2,1,col);
+}
+function drawCat(d,dy,ph){
+  var FUR='#3b3540', FUR_D='#2b2630', FUR_L='#544c5c';
+  var NOSE='#8a5f68';
+  var fur=TC(FUR), furD=TC(FUR_D), furL=TC(FUR_L);
+  var nose=TC(NOSE), ink=[38,36,42];
+  var y,x,r,i,t;
+  dy=dy|0; ph=ph||0;
+
+  for(i=0;i<=13;i++){
+    t=i/13;
+    var tx=9-Math.round(t*4.4)-Math.round(t*t*t*ph*1.2);
+    var ty=18-Math.round(Math.pow(t,1.5)*10);
+    crect(d,tx,ty+dy,2,1,fur);
+    cput(d,tx+1,ty+dy+1,fur);
+  }
+  if(ph!==0){
+    catLeg(d,9,17, -ph, furD);
+    catLeg(d,14,17,  ph, furD);
+  }
+  for(y=9;y<=20;y++){
+    r=eRow(12,14.5,9,5.0,y);
+    if(!r) continue;
+    for(x=r[0];x<=r[1];x++) cput(d,x,y+dy,fur);
+  }
+  for(x=6;x<=17;x++) cput(d,x,10+dy,furL);
+  for(x=8;x<=16;x++) cput(d,x,18+dy,furL);
+
+  catLeg(d,7,17,  ph, fur);
+  catLeg(d,17,17, -ph, fur);
+
+  crect(d,22,5+dy,4,1,fur); crect(d,23,3+dy,3,1,fur); cput(d,24,2+dy,fur);
+  crect(d,29,5+dy,4,1,fur); crect(d,30,3+dy,3,1,fur); cput(d,31,2+dy,fur);
+  cput(d,23,6+dy,TC('#6d5058')); cput(d,30,6+dy,TC('#6d5058'));
+
+  for(y=6;y<=18;y++){
+    r=eRow(27,13,5.8,5.6,y);
+    if(!r) continue;
+    for(x=r[0];x<=r[1];x++) cput(d,x,y+dy,fur);
+  }
+  for(x=24;x<=30;x++) cput(d,x,8+dy,furL);
+
+  crect(d,29,12+dy,3,3,ink);
+  cput(d,30,13+dy,[222,218,208]);
+  cput(d,33,14+dy,nose);
+  crect(d,34,13+dy,2,1,furL);
+  crect(d,34,16+dy,2,1,furL);
+  crect(d,22,18+dy,3,2,furL);
+}
+function coutline(d){
+  var src=new Uint8ClampedArray(d);
+  for(var y=0;y<CH;y++) for(var x=0;x<CW;x++){
+    var i=(y*CW+x)*4;
+    if(src[i+3])continue;
+    var nb=null;
+    if(x>0 && src[i-1]) nb=[src[i-4],src[i-3],src[i-2]];
+    else if(x<CW-1 && src[i+7]) nb=[src[i+4],src[i+5],src[i+6]];
+    else if(y>0 && src[i-CW*4+3]) nb=[src[i-CW*4],src[i-CW*4+1],src[i-CW*4+2]];
+    else if(y<CH-1 && src[i+CW*4+3]) nb=[src[i+CW*4],src[i+CW*4+1],src[i+CW*4+2]];
+    if(nb){ d[i]=nb[0]*0.68|0; d[i+1]=nb[1]*0.68|0; d[i+2]=nb[2]*0.68|0; d[i+3]=255; }
+  }
+}
+var ccv=document.getElementById('catview');
+var cctx=ccv.getContext('2d');
+var CFR=[{dy:0,ph:0},{dy:-1,ph:1},{dy:0,ph:0},{dy:-1,ph:-1}];
+function renderCat(){
+  var f=catState.walk?CFR[catState.frame]:{dy:0,ph:0};
+  var d=buf(CW,CH);
+  drawCat(d,f.dy,f.ph);
+  coutline(d);
+  var im=cctx.createImageData(CW,CH);
+  im.data.set(d);
+  cctx.putImageData(im,0,0);
+}
+document.getElementById('bCatIdle').onclick=function(){
+  catState.walk=false;this.className='on';
+  document.getElementById('bCatWalk').className='';
+};
+document.getElementById('bCatWalk').onclick=function(){
+  catState.walk=true;this.className='on';
+  document.getElementById('bCatIdle').className='';
+};
+setInterval(function(){
+  if(catState.walk){ catState.frame=(catState.frame+1)%4; renderCat(); }
+},140);
+renderCat();
+
+})();
+</script>
+</body>
+</html>

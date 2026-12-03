@@ -1114,6 +1114,58 @@ body.theme-light #modal-content .cs-panel > .field { box-shadow: 0 3px 12px rgba
 }
 
 /* ============================================================
+   20261201：字卡设置页（回复字卡 tab）版式重排 —— 方案 A
+   ⚠ 只动外观：间距 / 层级 / 容器 / 圆角 / 滚动高度。
+     折叠、点击编辑、批量勾选、整组移动、删除分组，全部仍走原来的
+     data-* 属性与 app.js 里的事件绑定，这里一个都不碰。
+   ============================================================ */
+/* 顶部统计条（原来是「共 N 条字卡 · N 个分组」一行裸文字） */
+.cr-stat {
+  display: flex; align-items: center; justify-content: space-between;
+  background: var(--bg-elevated-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 11px 14px; margin-bottom: 14px;
+}
+.cr-stat .k { font-size: 13px; color: var(--text-secondary); }
+.cr-stat .k b { color: var(--text); font-weight: 600; }
+.cr-stat .g { font-size: 11.5px; color: var(--text-tertiary); }
+.cr-hint { font-size: 11.5px; color: var(--purple-soft); margin: -8px 0 12px; padding-left: 2px; }
+
+/* 分组卡片：左侧色条 + 标题栏 + 内容区（三层结构） */
+.cr-card {
+  position: relative; background: var(--bg-elevated);
+  border: 1px solid var(--border); border-radius: 14px;
+  margin-bottom: 14px; overflow: hidden;
+}
+.cr-card::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--cr-color, #8b8b94);
+}
+.cr-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px 12px 17px;
+  background: var(--bg-elevated-2); border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.cr-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--cr-color, #8b8b94); flex: 0 0 auto; }
+.cr-arrow { font-size: 11px; color: var(--text-tertiary); }
+.cr-name { font-size: 14px; font-weight: 600; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-count {
+  font-size: 11px; font-weight: 600; color: var(--purple-soft);
+  background: var(--purple-dim); padding: 1px 7px; border-radius: 999px;
+}
+.cr-body { display: flex; flex-wrap: wrap; gap: 8px; padding: 14px 15px 16px; }
+.cr-body.scroll { max-height: 34vh; overflow-y: auto; }
+
+/* 胶囊：点击区域比原 .badge 略大，密排时不累眼 */
+.cr-chip {
+  display: inline-block; font-size: 12.5px; line-height: 1.4;
+  padding: 5px 11px; border-radius: 999px;
+  background: var(--purple-dim); color: var(--purple-soft);
+  max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* ============================================================
    玩家个人主页（8.1：上1/3背景图 + 分隔条 + 白边框圆头像 + 功能列表）
    ============================================================ */
 /* 主页滚动区：顶栏常规布局在上方（非浮动），滚动区在其下方（20260926a 版式恢复） */

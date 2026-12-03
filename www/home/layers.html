@@ -1,0 +1,750 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分层验证 · 纯图片能不能实时换装换色打光</title>
+<style>
+@font-face{font-family:'UF';src:url('../fonts/UnifontOT17.otf') format('opentype');font-display:block}
+:root{
+  --ink:#2a2823;--ink2:#6b6556;--ink3:#8d8674;
+  --paper:#ece4d3;--paper2:#f6efdd;--bg:#d6cfbe;
+  --ac:#8a6fb0;--line:#3b3630;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  font-family:'UF',monospace;color:var(--ink);background:var(--bg);
+  background-image:radial-gradient(circle at 1px 1px,rgba(59,54,48,.07) 1px,transparent 0);
+  background-size:6px 6px;min-height:100vh;padding:20px 24px 34px;
+}
+h1{font-size:14px;letter-spacing:.5px;display:flex;align-items:center;gap:10px}
+h1 b{font-weight:400;background:var(--ac);color:#fdf8ee;padding:2px 7px;border:2px solid var(--line)}
+h1 small{font-size:11px;color:var(--ink3);font-weight:400}
+.wrap{display:grid;grid-template-columns:236px 1fr 274px;gap:16px;margin-top:16px;align-items:start}
+.card{background:var(--paper);border:2px solid var(--line);box-shadow:4px 4px 0 rgba(59,54,48,.2);padding:13px}
+.card h2{font-size:11px;letter-spacing:1px;color:var(--ink2);margin-bottom:10px;
+  padding-bottom:7px;border-bottom:1px dashed var(--ink3)}
+/* ---- 图层清单 ---- */
+.lay{display:flex;align-items:center;gap:9px;padding:4px 0}
+.lay canvas{width:38px;height:38px;image-rendering:pixelated;border:1px solid var(--ink3);
+  background:
+    repeating-conic-gradient(#e6dfcd 0 25%,#f1ebda 0 50%) 0 0/8px 8px}
+.lay .nm{font-size:11px;line-height:1.35}
+.lay .nm i{display:block;font-style:normal;font-size:10px;color:var(--ink3)}
+.arrow{font-size:10px;color:var(--ink3);padding-left:2px}
+/* ---- 舞台 ---- */
+.stage-box{display:flex;flex-direction:column;align-items:center;gap:10px}
+#stage{width:384px;height:384px;image-rendering:pixelated;border:2px solid var(--line);
+  box-shadow:5px 5px 0 rgba(59,54,48,.2);background:#b9c4ae}
+.rowbtn{display:flex;gap:7px;flex-wrap:wrap;justify-content:center}
+button{
+  font-family:'UF',monospace;font-size:11px;color:var(--ink);background:var(--paper2);
+  border:2px solid var(--line);box-shadow:2px 2px 0 rgba(59,54,48,.28);
+  padding:5px 9px;cursor:pointer;line-height:1;
+}
+button:hover{background:#fff9e9}
+button.on{background:var(--ac);color:#fdf8ee;box-shadow:2px 2px 0 rgba(59,54,48,.45)}
+/* ---- 控件 ---- */
+.grp{margin-bottom:15px}
+.grp .lb{font-size:10px;color:var(--ink3);letter-spacing:1px;margin-bottom:7px}
+.sw{display:flex;align-items:center;justify-content:space-between;font-size:11px;margin-bottom:8px}
+.sw input[type=color]{width:52px;height:24px;border:2px solid var(--line);background:none;cursor:pointer;padding:0}
+input[type=range]{width:100%;accent-color:var(--ac);height:16px}
+.note{font-size:10px;line-height:1.65;color:var(--ink2);background:var(--paper2);
+  border:1px dashed var(--ink3);padding:9px 10px;margin-top:4px}
+.note b{font-weight:400;color:var(--ac)}
+#stat{font-size:10px;color:var(--ink3);margin-top:8px;letter-spacing:.5px}
+</style>
+</head>
+<body>
+
+<h1><b>分层验证</b>纯图片方案的能力边界<small>造型刻意退化到最简，只为证明「换装 / 换色 / 打光」三件事能不能在运行时完成</small></h1>
+
+<div class="wrap">
+
+  <!-- 左：图层清单 -->
+  <div class="card">
+    <h2>图层 stack（6 层）</h2>
+    <div id="layList"></div>
+    <div class="note">
+      每层都是一张 <b>独立图集</b>，共用同一套骨架锚点。<br>
+      游戏里换发饰 = 换第 6 层的索引，<b>不重新出图</b>。
+    </div>
+  </div>
+
+  <!-- 中：舞台 -->
+  <div class="card stage-box">
+    <h2 style="align-self:stretch">运行时合成</h2>
+    <canvas id="stage" width="64" height="64"></canvas>
+    <div class="rowbtn">
+      <button id="bDown" class="on">正面</button>
+      <button id="bLeft">侧面</button>
+      <button id="bPlay" class="on">行走中</button>
+      <button id="bRebuild">重建素材</button>
+    </div>
+    <div id="stat"></div>
+  </div>
+
+  <!-- 右：控件 -->
+  <div class="card">
+    <h2>实时修改</h2>
+
+    <div class="grp">
+      <div class="lb">染色（任意色，改调色板不改图）</div>
+      <div class="sw"><span>发色</span><input type="color" id="cHair" value="#3a2b45"></div>
+      <div class="sw"><span>瞳色</span><input type="color" id="cEye" value="#6f8fc9"></div>
+      <div class="sw"><span>衣色</span><input type="color" id="cCloth" value="#7b9d8e"></div>
+      <div class="sw"><span>肤色</span><input type="color" id="cSkin" value="#f2d8d1"></div>
+    </div>
+
+    <div class="grp">
+      <div class="lb">发饰（换层）</div>
+      <div class="rowbtn" id="accBox" style="justify-content:flex-start"></div>
+    </div>
+
+    <div class="grp">
+      <div class="lb">光照</div>
+      <input type="range" id="rHour" min="0" max="24" step="0.25" value="11">
+      <div class="sw" style="margin-top:4px"><span id="hourTxt">11:00 正午</span></div>
+      <div class="sw"><span>灯笼点光源</span>
+        <button id="bLamp" style="padding:2px 8px">关</button></div>
+      <div class="sw"><span>角色投影</span>
+        <button id="bShadow" class="on" style="padding:2px 8px">开</button></div>
+    </div>
+
+    <div class="note">
+      光<b>不写在素材里</b>。素材是"素颜"的，光在合成阶段用
+      multiply 环境色 + lighter 点光源叠上去，所以同一个角色能从清晨走到深夜。
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+var W=64,H=64,CX=32;
+
+/* ============================================================
+   一、标记色 —— 素材里"可染区域"用这些假色占位
+   运行时按标记色查表替换，图片二进制一个字都不动
+   ============================================================ */
+var MK={
+  hair:'#ff00ff', hairD:'#cc00cc', hairL:'#ff77ff',
+  eye:'#00ffff',  eyeD:'#00aaaa',
+  cloth:'#ffff00', clothD:'#cccc00',
+  skin:'#00ff00', skinD:'#00aa00'
+};
+
+/* ============================================================
+   二、基础工具
+   ============================================================ */
+function mk(){var c=document.createElement('canvas');c.width=W;c.height=H;return c;}
+
+function Pen(c){
+  this.x=c.getContext('2d');
+}
+Pen.prototype.px=function(x,y,col){
+  x=Math.round(x);y=Math.round(y);
+  if(x<0||y<0||x>=W||y>=H)return;
+  this.x.fillStyle=col;this.x.fillRect(x,y,1,1);
+};
+Pen.prototype.row=function(cx,y,half,col){
+  if(half<=0)return;
+  this.x.fillStyle=col;
+  this.x.fillRect(Math.round(cx-half),Math.round(y),Math.round(half*2),1);
+};
+Pen.prototype.rect=function(x,y,w,h,col){
+  this.x.fillStyle=col;this.x.fillRect(Math.round(x),Math.round(y),Math.round(w),Math.round(h));
+};
+/* 点阵：'.' 空，其它字符查 map */
+Pen.prototype.art=function(x,y,rows,map){
+  for(var j=0;j<rows.length;j++)
+    for(var i=0;i<rows[j].length;i++){
+      var ch=rows[j][i];
+      if(ch==='.'||!map[ch])continue;
+      this.px(x+i,y+j,map[ch]);
+    }
+};
+
+/* 逐行半宽：椭圆但边缘更「方」
+   k 越小越方（0.35 适合 Q 版扁圆脸） */
+function rowHalf(y,cy,rx,ry,k){
+  var t=(y-cy)/ry;
+  if(Math.abs(t)>=1)return 0;
+  return Math.round(rx*Math.pow(1-t*t, k===undefined?0.35:k));
+}
+
+/* ============================================================
+   三、骨架常量（所有图层共用，这是"能换装"的前提）
+   ============================================================ */
+var HEAD_CY=20, HEAD_RX=15, HEAD_RY=11;
+var BODY_TOP=31, BODY_BOT=46, LEG_BOT=55;
+var EYE_Y=19, EYE_W=9, EYE_H=8;
+
+/* 行走 4 帧：leg 是腿的相位，dy 是整体起伏 */
+var FR=[{leg:0,dy:0},{leg:1,dy:-1},{leg:0,dy:0},{leg:-1,dy:-1}];
+
+/* 眼睛点阵：o 眼线 / w 白 / i 瞳主 / l 瞳暗
+   顶两行是厚上睑，白色只留两侧各 1 格 —— 否则像塑料眼球
+   高度 8 行：Q 版眼睛占头高约 1/3，再多脸就没了 */
+var EYE=[
+  '..ooooo..',
+  '.ooooooo.',
+  'oowiiiwoo',
+  'owiiiiiwo',
+  'oiiiiiilo',
+  'oliillilo',
+  '.olllllo.',
+  '..ooooo..'
+];
+
+/* ============================================================
+   四、六个图层的绘制
+   每个函数只画自己那一层，不知道别人存在
+   ============================================================ */
+
+/* ---- 1. 后发 ---- */
+function L_back(P,d,f){
+  var dy=f.dy;
+  if(d==='down'){
+    for(var y=HEAD_CY-HEAD_RY-1+dy;y<=46+dy;y++){
+      var h=rowHalf(y,HEAD_CY+dy,HEAD_RX+2,HEAD_RY+1.5,0.30);
+      if(y>HEAD_CY+HEAD_RY) h=Math.max(0,HEAD_RX-3+Math.round((46-y)*0.15));
+      P.row(CX,y,h,MK.hairD);
+    }
+  }else{
+    /* 侧面：整颗头往后坐 2 格，后脑勺再往下垂成一片，
+       不要另外贴一个方块 —— 那会像披风 */
+    for(var y2=HEAD_CY-HEAD_RY-1+dy;y2<=42+dy;y2++){
+      var h2=rowHalf(y2,HEAD_CY+dy,HEAD_RX+1,HEAD_RY+1.5,0.34);
+      if(y2>HEAD_CY+HEAD_RY){
+        /* 脖子以下：收成 5 格宽，慢慢变窄，形成垂发 */
+        h2=Math.max(0,5-Math.round((y2-(HEAD_CY+HEAD_RY))*0.2));
+        if(h2>0) P.row(CX-4,y2,h2,MK.hairD);
+      }else if(h2>0){
+        /* 上半段与脸同中心，只露脸沿 2 格；中心一偏头就歪 */
+        P.row(CX-2,y2,h2,MK.hairD);
+      }
+    }
+  }
+}
+
+/* ---- 2. 身体 + 腿（衣服可染） ---- */
+function L_body(P,d,f){
+  var dy=f.dy,leg=f.leg;
+  var i,y;
+  if(d==='down'){
+    /* 躯干：肩 18 → 腰 15 */
+    for(y=BODY_TOP+dy;y<=BODY_BOT+dy;y++){
+      var t=(y-(BODY_TOP+dy))/((BODY_BOT+dy)-(BODY_TOP+dy));
+      var h=9-Math.round(t*1.5);
+      P.row(CX,y,h,MK.cloth);
+      P.px(CX-h,y,MK.clothD);P.px(CX+h-1,y,MK.clothD);
+    }
+    /* 腿：左 CX-5..CX-2，右 CX+2..CX+5，中间留 3 格缝 */
+    var lo=leg*1, ro=-leg*1;
+    for(y=BODY_BOT+dy;y<=LEG_BOT+dy;y++){
+      P.row(CX-3.5+lo,y,1.5,MK.clothD);
+      P.row(CX+3.5+ro,y,1.5,MK.clothD);
+    }
+    /* 鞋 */
+    P.rect(CX-5+lo,LEG_BOT+dy,4,2,MK.hairD);
+    P.rect(CX+1+ro,LEG_BOT+dy,4,2,MK.hairD);
+  }else{
+    /* 侧面躯干更窄，只露一条腿 */
+    for(y=BODY_TOP+dy;y<=BODY_BOT+dy;y++){
+      var t2=(y-(BODY_TOP+dy))/15;
+      var h2=6-Math.round(t2*0.5);
+      P.row(CX-1,y,h2,MK.cloth);
+      P.px(CX-1-h2,y,MK.clothD);
+    }
+    var lo2=leg*2;
+    for(y=BODY_BOT+dy;y<=LEG_BOT+dy;y++) P.row(CX-1+lo2,y,2,MK.clothD);
+    P.rect(CX-3+lo2,LEG_BOT+dy,6,2,MK.hairD);
+  }
+}
+
+/* ---- 3. 皮肤：脸 + 手 + 脖子 ---- */
+function L_skin(P,d,f){
+  var dy=f.dy,y;
+  if(d==='down'){
+    /* 扁圆脸：头宽 30 > 头高 22 */
+    for(y=HEAD_CY-HEAD_RY+dy;y<=HEAD_CY+HEAD_RY+dy;y++){
+      var h=rowHalf(y,HEAD_CY+dy,HEAD_RX,HEAD_RY,0.50);
+      if(h>0) P.row(CX,y,h,MK.skin);
+    }
+    /* 下巴暗一档，收边 */
+    var hb=rowHalf(HEAD_CY+HEAD_RY+dy,HEAD_CY+dy,HEAD_RX,HEAD_RY,0.50);
+    P.row(CX,HEAD_CY+HEAD_RY+dy,hb,MK.skinD);
+    /* 脖子 */
+    P.rect(CX-2,BODY_TOP+dy-1,4,3,MK.skinD);
+    /* 手：腋下位置，各 2 格 */
+    P.rect(CX-11,BODY_BOT+dy-8,3,5,MK.skin);
+    P.rect(CX+8,BODY_BOT+dy-8,3,5,MK.skin);
+  }else{
+    /* 侧面三要素：
+       ① 颅骨后移，脸只占头宽前端 55~60%
+       ② 前缘要有额头→鼻尖→下巴的起伏，否则就是个正圆
+       ③ 后缘留给头发，脸从 CX-h+2 起画 */
+    for(y=HEAD_CY-HEAD_RY+dy;y<=HEAD_CY+HEAD_RY+dy;y++){
+      var h2=rowHalf(y,HEAD_CY+dy,HEAD_RX,HEAD_RY,0.50);
+      if(h2<=0) continue;
+      var fr=Math.min(sideFace(y-dy-HEAD_CY),h2);
+      if(fr<1) continue;
+      var x0=CX-h2+2, x1=CX+fr;
+      if(x1>x0) P.rect(x0,y,x1-x0,1,MK.skin);
+    }
+    /* 鼻尖下缘压一档暗色，鼻梁才立得住 */
+    P.px(CX+10,HEAD_CY+dy+6,MK.skinD);
+    P.px(CX+9,HEAD_CY+dy+7,MK.skinD);
+    /* 下巴暗一档 */
+    P.rect(CX-1,HEAD_CY+HEAD_RY+dy-1,6,1,MK.skinD);
+    /* 脖子与手 */
+    P.rect(CX-3,BODY_TOP+dy-1,4,3,MK.skinD);
+    P.rect(CX-9,BODY_BOT+dy-8,3,5,MK.skin);
+  }
+}
+/* 侧面脸部前缘：相对 CX 的伸展格数 */
+function sideFace(t){
+  if(t<=-9) return 4;
+  if(t<=-4) return 8;    /* 额头 */
+  if(t<=4)  return 9;    /* 眼区 */
+  if(t<=6)  return 12;   /* 鼻尖外突 */
+  if(t<=8)  return 8;    /* 嘴 */
+  return 5;              /* 下巴 */
+}
+
+/* ---- 4. 五官：眼 + 嘴 + 腮红 ---- */
+function L_eye(P,d,f){
+  var dy=f.dy;
+  var map={o:'#3b2a33',w:'#fffaf2',i:MK.eye,l:MK.eyeD};
+  if(d==='down'){
+    /* 两眼中距 6 格：眼宽 9、头宽 30，两侧各留 3 格边，
+       太靠外会像鱼 —— 眼外缘不能贴着脸颊轮廓 */
+    P.art(CX-11,EYE_Y+dy,EYE,map);
+    /* 右眼镜像 */
+    for(var j=0;j<EYE.length;j++){
+      var r=EYE[j].split('').reverse().join('');
+      P.art(CX+3,EYE_Y+dy+j,[r],map);
+    }
+    /* 嘴：2 格 */
+    P.px(CX-1,HEAD_CY+dy+8,'#b9737c');
+    P.px(CX,HEAD_CY+dy+8,'#b9737c');
+    /* 腮红：错开眼睛那一行，否则会被眼层压掉 */
+    P.rect(CX-14,HEAD_CY+dy+7,3,1,'#f4c1c6');
+    P.rect(CX+11,HEAD_CY+dy+7,3,1,'#f4c1c6');  }else{
+    /* 侧面只画一只眼，往脸中间收一格，别顶到鼻子 */
+    P.art(CX-1,EYE_Y+dy,EYE,map);
+    P.px(CX+6,HEAD_CY+dy+7,'#b9737c');
+    P.rect(CX+4,HEAD_CY+dy+6,2,1,'#f4c1c6');
+  }
+}
+
+/* ---- 5. 刘海（可染） ---- */
+function L_front(P,d,f){
+  var dy=f.dy,y;
+  if(d==='down'){
+    /* 只盖额头：头顶到眉眼之上留 3 行皮肤，否则整张脸被吞掉 */
+    for(y=HEAD_CY-HEAD_RY-1+dy;y<=HEAD_CY-HEAD_RY+6+dy;y++){
+      var h=rowHalf(y,HEAD_CY+dy,HEAD_RX+1,HEAD_RY+1,0.48);
+      if(h<0) h=Math.max(0,Math.round(HEAD_RX*0.45));
+      P.row(CX,y,h,MK.hair);
+      /* 发丝暗线，2 格间隔 */
+      if(y%3===0){ P.px(CX-6,y,MK.hairD); P.px(CX+4,y,MK.hairD); }
+    }
+    /* 中分：中间留 2 格，用暗线勾出发缝 */
+    for(y=HEAD_CY-HEAD_RY+dy;y<=HEAD_CY-HEAD_RY+6+dy;y++){
+      P.px(CX-1,y,MK.hairD); P.px(CX,y,MK.hairD);
+    }
+    /* 两侧鬓角垂到下颌 */
+    P.rect(CX-HEAD_RX-1,HEAD_CY+dy-2,2,10,MK.hair);
+    P.rect(CX+HEAD_RX-1,HEAD_CY+dy-2,2,10,MK.hair);
+    /* 高光 */
+    P.px(CX-7,HEAD_CY-HEAD_RY+dy+1,MK.hairL);
+    P.px(CX-6,HEAD_CY-HEAD_RY+dy+1,MK.hairL);
+  }else{
+    /* 侧面：头发只铺颅骨与额头上半，发际线必须落在眼睛之前、
+       且不能越过脸前缘，否则整张脸被头发劈成两半 */
+    for(y=HEAD_CY-HEAD_RY-1+dy;y<=HEAD_CY-HEAD_RY+6+dy;y++){
+      var h2=rowHalf(y,HEAD_CY+dy,HEAD_RX+1,HEAD_RY+1,0.44);
+      if(h2<=0) continue;
+      var bX=CX-h2, fX=CX-2;
+      if(fX>bX) P.rect(bX,y,fX-bX,1,MK.hair);
+    }
+    /* 额前碎发：从发际线再垂 2 格 */
+    P.rect(CX+1,HEAD_CY-HEAD_RY+6+dy,3,2,MK.hair);
+    P.px(CX+2,HEAD_CY-HEAD_RY+7+dy,MK.hairD);
+    /* 高光 */
+    P.px(CX-6,HEAD_CY-HEAD_RY+dy+2,MK.hairL);
+    P.px(CX-5,HEAD_CY-HEAD_RY+dy+2,MK.hairL);
+  }
+}
+
+/* ---- 6. 发饰（换的就是这一层） ---- */
+var ACCS={
+  none:{name:'无'},
+  bow:{name:'蝴蝶结'},   /* 蝴蝶结 */
+  flower:{name:'小花'},
+  ear:{name:'猫耳'}
+};
+function L_acc(P,d,f,kind){
+  var dy=f.dy, y=HEAD_CY-HEAD_RY+dy;
+  var bx = (d==='down') ? CX+9 : CX-8;
+  if(kind==='bow'){
+    P.rect(bx-1,y+1,2,3,'#d0607f');     /* 结心 */
+    P.rect(bx-5,y,4,3,'#e8859c');       /* 左耳 */
+    P.rect(bx+1,y,4,3,'#e8859c');       /* 右耳 */
+    P.px(bx-4,y+3,'#c04f6c');P.px(bx+3,y+3,'#c04f6c');
+  }else if(kind==='flower'){
+    P.rect(bx-2,y+1,5,4,'#f6e0a8');
+    P.px(bx,y+2,'#e8a04a');
+    P.px(bx-2,y,'#fdf6df');P.px(bx+2,y,'#fdf6df');
+    P.px(bx-2,y+4,'#fdf6df');P.px(bx+2,y+4,'#fdf6df');
+  }else if(kind==='ear'){
+    /* 猫耳：两只三角，外侧深内侧浅 */
+    for(var i=0;i<4;i++){
+      P.rect(CX-9+i,y-1+i,7-i*1.8,1,'#3a2b45');
+      P.rect(CX+5,y-1+i,6-i*1.4,1,'#3a2b45');
+    }
+    P.rect(CX-7,y+1,3,2,'#e8a0b0');
+    P.rect(CX+6,y+1,2,2,'#e8a0b0');
+  }
+}
+
+/* ============================================================
+   五、生成素材
+   ============================================================ */
+var DIRS=['down','left'];
+var RAW={};          /* RAW[层][方向][帧] = canvas（带标记色） */
+var ORDER=['back','body','skin','eye','front','acc'];
+var LAYER_NAME={
+  back:['后发','发色 · 可染'], body:['身体','衣色 · 可染'],
+  skin:['皮肤','肤色 · 可染'], eye:['五官','瞳色 · 可染'],
+  front:['刘海','发色 · 可染'], acc:['发饰','换层 · 可换款']
+};
+
+function genLayer(d,fi){
+  var f=FR[fi];
+  var out={};
+  ORDER.forEach(function(k){
+    var c=mk(),P=new Pen(c);
+    if(k==='back')L_back(P,d,f);
+    else if(k==='body')L_body(P,d,f);
+    else if(k==='skin')L_skin(P,d,f);
+    else if(k==='eye')L_eye(P,d,f);
+    else if(k==='front')L_front(P,d,f);
+    else L_acc(P,d,f,state.acc);
+    out[k]=c;
+  });
+  return out;
+}
+
+/* ============================================================
+   六、调色板替换 —— 换色只改这张映射表
+   ============================================================ */
+function hex2rgb(h){
+  h=h.replace('#','');
+  return [parseInt(h.substr(0,2),16),parseInt(h.substr(2,2),16),parseInt(h.substr(4,2),16)];
+}
+function shade(rgb,k){
+  var r=Math.round(rgb[0]*(1+k)),g=Math.round(rgb[1]*(1+k)),b=Math.round(rgb[2]*(1+k));
+  return [Math.max(0,Math.min(255,r)),Math.max(0,Math.min(255,g)),Math.max(0,Math.min(255,b))];
+}
+/* 由"一个颜色"自动派生主/暗/亮三阶，这就是任意染色的核心 */
+function rampOf(hex){
+  var c=hex2rgb(hex);
+  return {main:c,dark:shade(c,-0.28),light:shade(c,0.30)};
+}
+
+var MAP={};  /* 'r,g,b' 标记色 -> [r,g,b] 目标色 */
+
+/* 标记色在像素里是 r,g,b 三元组，映射表必须用同样的键，
+   否则查表永远查不中 —— 早期版本就是栽在这里 */
+function rgbKey(h){
+  var c=hex2rgb(h);
+  return c[0]+','+c[1]+','+c[2];
+}
+function buildMap(){
+  MAP={};
+  var hair=rampOf(state.hair), eye=rampOf(state.eye),
+      cloth=rampOf(state.cloth), skin=rampOf(state.skin);
+  MAP[rgbKey(MK.hair)]=hair.main;   MAP[rgbKey(MK.hairD)]=hair.dark;  MAP[rgbKey(MK.hairL)]=hair.light;
+  MAP[rgbKey(MK.eye)]=eye.main;     MAP[rgbKey(MK.eyeD)]=eye.dark;
+  MAP[rgbKey(MK.cloth)]=cloth.main; MAP[rgbKey(MK.clothD)]=cloth.dark;
+  MAP[rgbKey(MK.skin)]=skin.main;   MAP[rgbKey(MK.skinD)]=skin.dark;
+}
+
+/* 把标记色换成真色，返回新 canvas；同一张图只算一次 */
+var dyedCache={};
+function dye(src,key){
+  if(dyedCache[key])return dyedCache[key];
+  var c=mk(),x=c.getContext('2d');
+  x.drawImage(src,0,0);
+  var img=x.getImageData(0,0,W,H),d=img.data;
+  for(var i=0;i<d.length;i+=4){
+    if(!d[i+3])continue;
+    var k=d[i]+','+d[i+1]+','+d[i+2];
+    var t=MAP[k];
+    if(t){ d[i]=t[0];d[i+1]=t[1];d[i+2]=t[2]; }
+  }
+  x.putImageData(img,0,0);
+  dyedCache[key]=c;
+  return c;
+}
+function redye(){ dyedCache={}; }
+
+/* ============================================================
+   七、光照 —— 不写在素材里，只在合成阶段叠
+   ============================================================ */
+var ENV=[
+  [0,  [46,58,104]],
+  [5,  [52,62,102]],
+  [6.5,[150,124,140]],
+  [8,  [246,232,214]],
+  [11, [255,255,252]],
+  [15, [255,255,250]],
+  [17.5,[255,214,166]],
+  [19, [198,138,124]],
+  [20.5,[92,84,124]],
+  [24, [46,58,104]]
+];
+function envAt(h){
+  for(var i=0;i<ENV.length-1;i++){
+    var a=ENV[i],b=ENV[i+1];
+    if(h>=a[0]&&h<=b[0]){
+      var t=(h-a[0])/(b[0]-a[0]||1);
+      return [
+        Math.round(a[1][0]+(b[1][0]-a[1][0])*t),
+        Math.round(a[1][1]+(b[1][1]-a[1][1])*t),
+        Math.round(a[1][2]+(b[1][2]-a[1][2])*t)
+      ];
+    }
+  }
+  return [255,255,255];
+}
+
+/* ============================================================
+   八、状态与合成
+   ============================================================ */
+var state={
+  dir:'down', acc:'bow', hair:'#3a2b45', eye:'#6f8fc9',
+  cloth:'#7b9d8e', skin:'#f2d8d1',
+  hour:11, lamp:false, shadow:true, playing:true, frame:0
+};
+
+var stage=document.getElementById('stage');
+var sctx=stage.getContext('2d');
+sctx.imageSmoothingEnabled=false;
+
+/* 预生成全部素材：2 方向 × 4 帧 × 6 层 */
+var SHEET={};
+function buildAll(){
+  DIRS.forEach(function(d){
+    SHEET[d]=[];
+    for(var i=0;i<4;i++) SHEET[d].push(genLayer(d,i));
+  });
+  redye();
+}
+
+function drawScene(){
+  var d=state.dir, fi=state.frame;
+  var L=SHEET[d][fi];
+
+  sctx.clearRect(0,0,W,H);
+
+  /* -- 地面 -- */
+  sctx.fillStyle='#a8b598';
+  sctx.fillRect(0,0,W,H);
+  sctx.fillStyle='#9aa88c';
+  for(var i=0;i<W;i+=8)sctx.fillRect(i,0,4,H);
+
+  /* -- 投影（也是运行时画的，不占素材） -- */
+  if(state.shadow){
+    sctx.save();
+    sctx.fillStyle='rgba(38,40,34,.26)';
+    sctx.beginPath();
+    sctx.ellipse(CX,56.5,9+FR[fi].leg*0.6,2.4,0,0,Math.PI*2);
+    sctx.fill();
+    sctx.restore();
+  }
+
+  /* -- 按 z 序叠 6 层，每层现取染色版 -- */
+  for(var k=0;k<ORDER.length;k++){
+    var name=ORDER[k];
+    /* 只有发饰层的缓存 key 需要带发饰种类，其余层与发饰无关 */
+    var ck=name+'|'+d+'|'+fi+(name==='acc'?'|'+state.acc:'');
+    var cv=dye(L[name],ck);
+    sctx.drawImage(cv,0,0);
+  }
+
+  /* -- 环境光：multiply，透明区不受影响 -- */
+  var env=envAt(state.hour);
+  sctx.save();
+  sctx.globalCompositeOperation='multiply';
+  sctx.fillStyle='rgb('+env[0]+','+env[1]+','+env[2]+')';
+  sctx.fillRect(0,0,W,H);
+  sctx.restore();
+
+  /* -- 点光源：lighter 叠加径向光 -- */
+  if(state.lamp){
+    var g=sctx.createRadialGradient(CX-12,52,1,CX-12,52,22);
+    g.addColorStop(0,'rgba(255,196,110,.85)');
+    g.addColorStop(0.5,'rgba(255,168,86,.30)');
+    g.addColorStop(1,'rgba(255,150,70,0)');
+    sctx.save();
+    sctx.globalCompositeOperation='lighter';
+    sctx.fillStyle=g;
+    sctx.fillRect(0,0,W,H);
+    sctx.restore();
+    /* 灯本身 */
+    sctx.fillStyle='#ffd9a0';
+    sctx.fillRect(CX-14,50,2,2);
+  }
+}
+
+/* ============================================================
+   九、UI 绑定
+   ============================================================ */
+var layList=document.getElementById('layList');
+function buildLayList(){
+  layList.innerHTML='';
+  ORDER.forEach(function(k,i){
+    var row=document.createElement('div');row.className='lay';
+    var c=document.createElement('canvas');c.width=W;c.height=H;
+    var cc=c.getContext('2d');cc.imageSmoothingEnabled=false;
+    /* 缩略图用正面待机帧，染色后 */
+    cc.drawImage(dye(SHEET.down[0][k],k+'|thumb'),0,0);
+    row.appendChild(c);
+    var nm=document.createElement('div');nm.className='nm';
+    nm.innerHTML=LAYER_NAME[k][0]+'<i>'+LAYER_NAME[k][1]+'</i>';
+    row.appendChild(nm);
+    layList.appendChild(row);
+  });
+}
+
+var accBox=document.getElementById('accBox');
+function buildAccBtns(){
+  accBox.innerHTML='';
+  Object.keys(ACCS).forEach(function(k){
+    var b=document.createElement('button');
+    b.textContent=ACCS[k].name;
+    if(k===state.acc)b.className='on';
+    b.onclick=function(){
+      state.acc=k;
+      buildAccBtns();buildAll();buildLayList();
+      drawScene();
+    };
+    accBox.appendChild(b);
+  });
+}
+
+function bindColor(id,key){
+  var el=document.getElementById(id);
+  el.value=state[key];
+  el.oninput=function(){
+    state[key]=el.value;
+    buildMap();redye();buildLayList();drawScene();
+  };
+}
+bindColor('cHair','hair');
+bindColor('cEye','eye');
+bindColor('cCloth','cloth');
+bindColor('cSkin','skin');
+
+var rHour=document.getElementById('rHour'),hourTxt=document.getElementById('hourTxt');
+rHour.oninput=function(){
+  state.hour=parseFloat(rHour.value);
+  var hh=Math.floor(state.hour),mm=Math.round((state.hour-hh)*60);
+  var lbl=hh<6?'深夜':hh<9?'清晨':hh<11?'上午':hh<15?'正午':hh<18?'下午':hh<20?'黄昏':'夜晚';
+  hourTxt.textContent=(hh<10?'0':'')+hh+':'+(mm<10?'0':'')+mm+' '+lbl;
+  drawScene();
+};
+
+var bLamp=document.getElementById('bLamp');
+bLamp.onclick=function(){
+  state.lamp=!state.lamp;
+  bLamp.textContent=state.lamp?'开':'关';
+  bLamp.className=state.lamp?'on':'';
+  drawScene();
+};
+var bShadow=document.getElementById('bShadow');
+bShadow.onclick=function(){
+  state.shadow=!state.shadow;
+  bShadow.textContent=state.shadow?'开':'关';
+  bShadow.className=state.shadow?'on':'';
+  drawScene();
+};
+
+document.getElementById('bDown').onclick=function(){
+  state.dir='down';
+  this.className='on';
+  document.getElementById('bLeft').className='';
+  drawScene();
+};
+document.getElementById('bLeft').onclick=function(){
+  state.dir='left';
+  this.className='on';
+  document.getElementById('bDown').className='';
+  drawScene();
+};
+
+var bPlay=document.getElementById('bPlay');
+bPlay.onclick=function(){
+  state.playing=!state.playing;
+  bPlay.textContent=state.playing?'行走中':'已暂停';
+  bPlay.className=state.playing?'on':'';
+};
+
+document.getElementById('bRebuild').onclick=function(){
+  buildAll();buildLayList();drawScene();
+};
+
+/* ============================================================
+   十、启动
+   ============================================================ */
+buildMap();
+buildAll();
+buildLayList();
+buildAccBtns();
+buildMap();
+drawScene();
+
+var stat=document.getElementById('stat');
+function updStat(){
+  var frames=DIRS.length*4;
+  var layers=ORDER.length;
+  stat.textContent='素材 '+frames+' 帧 × '+layers+' 层 = '+(frames*layers)+' 张位图 · 2 方向 × 4 帧';
+}
+updStat();
+
+/* 支持 ?dir=left&hour=21&lamp=1&still=1 便于截图与外部调用
+   必须放在素材构建之后，否则 drawScene 会读到空 SHEET */
+(function(){
+  var q=location.search;
+  if(!q) return;
+  if(q.indexOf('left')>=0){
+    state.dir='left';
+    document.getElementById('bLeft').className='on';
+    document.getElementById('bDown').className='';
+  }
+  if(q.indexOf('lamp=1')>=0){
+    state.lamp=true; bLamp.textContent='开'; bLamp.className='on';
+  }
+  var mh=q.match(/hour=([\d.]+)/);
+  if(mh){
+    rHour.value=parseFloat(mh[1]);
+    rHour.oninput();
+  }else{
+    drawScene();
+  }
+})();
+
+var acc=0;
+setInterval(function(){
+  if(!state.playing)return;
+  state.frame=(state.frame+1)%4;
+  drawScene();
+},110);
+})();
+</script>
+</body>
+</html>
