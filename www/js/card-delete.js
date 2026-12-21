@@ -343,6 +343,15 @@
          （15 秒一 tick，一天上千次） */
       if (Math.random() >= CD_CHANCE) return null;                                // 概率，抽中即做
 
+      /* 20261204（玩家定案）：AI 模式下角色不抽字卡，字卡库的增删对 TA 没有任何意义，
+         所以 AI 模式下一律不碰字卡 —— 不移进、也不放出。
+         判定放在掷骰之后：只有 2% 命中时才去读一次模式，98% 的 tick 零额外开销。
+         isCharAIMode 会同时校验「该角色是 AI 模式」且「AI 接口可用」；
+         没配 API 的伪 AI 模式实际仍走字卡，照旧允许触发。 */
+      try {
+        if (typeof isCharAIMode === 'function' && await isCharAIMode(charId)) return null;
+      } catch (e) {}
+
       const log = await cdLogGet();
       const addPool = cdCandidates(c);
       const rmPool = cdRemovable(c, log);

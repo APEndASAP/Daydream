@@ -1,0 +1,1483 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>元旦贺卡 · 折展</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    background:#DCD3BE;
+    color:#3B3228;
+    font-family:"Georgia","Songti SC","STSong","SimSun",serif;
+    display:flex;flex-direction:column;align-items:center;
+    overflow:hidden;
+    -webkit-user-select:none;user-select:none;
+    -webkit-tap-highlight-color:transparent;
+  }
+
+  /* ── 顶部说明 ── */
+  .hud{padding:18px 24px 0;text-align:center;flex:none;z-index:20}
+  .hud h1{margin:0;font-size:15px;font-weight:600;letter-spacing:.34em;text-indent:.34em;color:#3B3228}
+  .hud p{margin:8px 0 0;font-size:12px;letter-spacing:.06em;line-height:1.7;color:#8A7E67}
+
+  /* ── 舞台 ── */
+  .stage-wrap{flex:1;display:grid;place-items:center;width:100%;position:relative;min-height:0;padding:0 16px}
+  .zoom{transform-origin:50% 50%}
+
+  .stage{position:relative;perspective:2000px;perspective-origin:50% 50%;cursor:grab;display:none}
+  body.mode-v #stageV{display:block}
+  body.mode-h #stageH{display:block}
+  body.grabbing{cursor:grabbing}
+
+  #stageV{width:354px;height:520px}
+  #stageH{width:900px;height:420px}
+
+  .rim{position:absolute;inset:0;transform-style:preserve-3d;transform-origin:50% 50%}
+
+  .floor{
+    position:absolute;left:50%;bottom:-26px;width:250px;height:22px;
+    margin-left:-125px;border-radius:50%;
+    background:rgba(86,70,44,.20);filter:blur(20px);
+    will-change:transform,opacity;
+  }
+
+  /* ══ 折段 ══
+     手风琴（Z 折）：四段像手风琴的风箱，一层压一层、正面反面交替。
+     真纸是靠"铰链"叠的，所以 DOM 也是嵌套的 —— 后一段挂在前一段里面，
+     绕自己那条折痕转，父段的转动自动带着它走。这样任何时刻都不会有一段
+     从另一段身体里穿过去（平级 + 各自算位移，才是之前反复穿模的根）。 */
+  .seg{
+    position:absolute;transform-style:preserve-3d;will-change:transform;
+  }
+  /* 竖版：354 × 520，四折各 130；折痕 y＝130 / 260 / 390 */
+  #stageV .seg{left:0;width:354px;height:130px}
+  #seg3{top:260px}                                     /* 第三折：锚。钉在 260–390，整叠压在它身上，全程不动 */
+  #seg2{top:-130px;transform-origin:50% 100%}          /* 第二折：折痕在自己的下边缘（260） */
+  #seg1{top:-260px;transform-origin:50% 100%}          /* 第一折：折痕在自己的下边缘（130），seg2 一转它跟着走 */
+  #seg4{top:130px;transform-origin:50% 0%}             /* 往下展的那一折，折痕在自己的上边缘（390） */
+
+  /* 横版：900 × 420，四折各 225；折痕 x＝225 / 450 / 675 */
+  #stageH .seg{top:0;width:300px;height:420px}
+  #segA{left:-0.5px;transform-origin:100% 50%}
+  #segB{left:300px}
+  #segC{left:599.5px;transform-origin:0% 50%}
+
+  /* --sf：这一段"还折着"的程度。折着时才有投影和纸边，
+     摊平后整张纸是一个平面，再留着分段投影就会在折痕上糊出一条板缝。 */
+  .face{
+    position:absolute;inset:0;overflow:hidden;
+    background:#FDFBF0;
+    backface-visibility:hidden;-webkit-backface-visibility:hidden;
+    box-shadow:0 calc(4px * var(--sf,1)) calc(11px * var(--sf,1)) calc(-9px * var(--sf,1)) rgba(58,46,28,.26);
+  }
+  .face.b{
+    transform:rotateY(180deg);
+    background-color:#FAF5E6;
+    background-image:linear-gradient(rgba(250,246,236,.42),rgba(250,246,236,.42)),url(img/ag-paper-01.jpg);
+    background-repeat:no-repeat,no-repeat;
+    background-blend-mode:normal,multiply;
+    box-shadow:0 calc(4px * var(--sf,1)) calc(11px * var(--sf,1)) calc(-9px * var(--sf,1)) rgba(58,46,28,.24),
+               0 1px 3px -2px rgba(58,46,28,.22),
+               0 1px 0 rgba(255,255,255,.44) inset;
+  }
+  #stageV .face.b{background-size:100% 100%,354px 520px}
+  #stageH .face.b{background-size:100% 100%,900px 420px}
+  #seg1 > .face.b{background-position:0 0,0 0}
+  #seg2 > .face.b{background-position:0 0,0 -130px}
+  #seg3 > .face.b{background-position:0 0,0 -260px}
+  #seg4 > .face.b{background-position:0 0,0 -390px}
+  #segA > .face.b{background-position:0 0,0 0}
+  #segB > .face.b{background-position:0 0,-300px 0}
+  #segC > .face.b{background-position:0 0,-600px 0}
+  
+
+  /* 折痕侧那一圈暗：纸在折痕处弯着，光进不去。翻起来时全靠它把「折」交代清楚。 */
+  .face.b::after{
+    content:'';position:absolute;inset:0;pointer-events:none;
+    border:1px solid rgba(122,102,70,.18);
+    background:linear-gradient(to top,rgba(92,76,50,.20),rgba(92,76,50,0) 26px);
+    opacity:var(--sf,1);
+  }
+  #seg1 > .face.b::after,#seg2 > .face.b::after,#seg3 > .face.b::after{
+    background:linear-gradient(to top,rgba(92,76,50,.22),rgba(92,76,50,0) 28px);
+  }
+  #seg4 > .face.b::after{
+    background:linear-gradient(to bottom,rgba(92,76,50,.18),rgba(92,76,50,0) 26px);
+  }
+  #segA > .face.b::after,#segB > .face.b::after,#segC > .face.b::after{
+    background:linear-gradient(to left,rgba(92,76,50,.22),rgba(92,76,50,0) 28px);
+  }
+  /* 斜起来时纸背受光少，颜色沉一点 —— 只靠投影看不出"立着" */
+  .face.b::before{
+    content:'';position:absolute;inset:0;background:#3B2E1C;
+    opacity:var(--sh,0);pointer-events:none;
+  }
+
+  /* 纸背透印：隔着纸能认出有字，但看不清是哪几个字 */
+  .ghost{
+    position:absolute;inset:0;
+    opacity:.035;filter:blur(2.0px) saturate(.36);
+    pointer-events:none;
+  }
+  /* 折起来时朝着你的那几层，纸背得看得出底下有格子和字 */
+  #seg1 > .face > .ghost,#seg2 > .face > .ghost{opacity:.045;filter:blur(1.8px) saturate(.42)}
+
+  /* ── 纸面材质（跨折连续）──
+     每段都取"整张纸"这张图上对应的那一块，所以摊开后纹理在折痕两侧对得上。 */
+  .ptex{
+    position:absolute;inset:0;background-repeat:no-repeat;
+    opacity:.34;mix-blend-mode:multiply;
+    background-image:url(img/ag-paper-01.jpg);
+  }
+  #stageV .ptex{background-size:354px 520px}
+  #seg1 > .face > .ptex{background-position:0 0}
+  #seg2 > .face > .ptex{background-position:0 -130px}
+  #seg3 > .face > .ptex{background-position:0 -260px}
+  #seg4 > .face > .ptex{background-position:0 -390px}
+  #stageH .ptex{background-size:900px 420px}
+  #segA > .face > .ptex{background-position:0 0}
+  #segB > .face > .ptex{background-position:-300px 0}
+  #segC > .face > .ptex{background-position:-600px 0}
+
+  /* 墨迹层。
+     遮罩按整张纸的坐标画（mask-size / mask-position），一条渐变横穿四折 ——
+     浓度变化本身是连续的，折痕上不会出现台阶。 */
+  .fire{
+    position:absolute;inset:0;background-repeat:no-repeat;
+    background-image:url(img/ag-ink-01.jpg);
+    mix-blend-mode:multiply;
+    -webkit-mask-image:linear-gradient(to bottom,
+      rgba(0,0,0,1) 0%,rgba(0,0,0,.86) 9%,rgba(0,0,0,.54) 24%,
+      rgba(0,0,0,.44) 40%,rgba(0,0,0,.46) 54%,rgba(0,0,0,.56) 70%,
+      rgba(0,0,0,.78) 86%,rgba(0,0,0,1) 100%);
+    mask-image:linear-gradient(to bottom,
+      rgba(0,0,0,1) 0%,rgba(0,0,0,.86) 9%,rgba(0,0,0,.54) 24%,
+      rgba(0,0,0,.44) 40%,rgba(0,0,0,.46) 54%,rgba(0,0,0,.56) 70%,
+      rgba(0,0,0,.78) 86%,rgba(0,0,0,1) 100%);
+  }
+  #stageV .fire{
+    background-size:354px 520px;opacity:.42;
+    -webkit-mask-size:354px 520px;mask-size:354px 520px;
+    -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+  }
+  #seg1 > .face > .fire{background-position:0 0;-webkit-mask-position:0 0;mask-position:0 0}
+  #seg2 > .face > .fire{background-position:0 -130px;-webkit-mask-position:0 -130px;mask-position:0 -130px}
+  #seg3 > .face > .fire{background-position:0 -260px;-webkit-mask-position:0 -260px;mask-position:0 -260px}
+  #seg4 > .face > .fire{background-position:0 -390px;-webkit-mask-position:0 -390px;mask-position:0 -390px}
+
+  #stageH .fire{
+    background-size:900px 420px;opacity:.3;
+    -webkit-mask-size:900px 420px;mask-size:900px 420px;
+    -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;
+    -webkit-mask-image:linear-gradient(to right,
+      rgba(0,0,0,1) 0%,rgba(0,0,0,.86) 9%,rgba(0,0,0,.54) 24%,
+      rgba(0,0,0,.44) 40%,rgba(0,0,0,.46) 54%,rgba(0,0,0,.56) 70%,
+      rgba(0,0,0,.78) 86%,rgba(0,0,0,1) 100%);
+    mask-image:linear-gradient(to right,
+      rgba(0,0,0,1) 0%,rgba(0,0,0,.86) 9%,rgba(0,0,0,.54) 24%,
+      rgba(0,0,0,.44) 40%,rgba(0,0,0,.46) 54%,rgba(0,0,0,.56) 70%,
+      rgba(0,0,0,.78) 86%,rgba(0,0,0,1) 100%);
+  }
+  #segA > .face > .fire{background-position:0 0;-webkit-mask-position:0 0;mask-position:0 0}
+  #segB > .face > .fire{background-position:-300px 0;-webkit-mask-position:-300px 0;mask-position:-300px 0}
+  #segC > .face > .fire{background-position:-600px 0;-webkit-mask-position:-600px 0;mask-position:-600px 0}
+
+  /* 内框：折着时分段画（每段只画挨着外缘的那几条边），摊平后由 .sheet 压一整张上去 */
+  .frame{position:absolute;opacity:var(--sf,1)}
+  #stageV .frame{border-left:1px solid rgba(168,148,96,.32);border-right:1px solid rgba(168,148,96,.32)}
+  #seg1 > .face > .frame{inset:13px 13px 0 13px;border-top:1px solid rgba(168,148,96,.32)}
+  #seg2 > .face > .frame,#seg3 > .face > .frame{inset:0 13px}
+  #seg4 > .face > .frame{inset:0 13px 13px;border-bottom:1px solid rgba(168,148,96,.32)}
+  #stageH .frame{inset:12px;border-top:1px solid rgba(168,148,96,.32);border-bottom:1px solid rgba(168,148,96,.32)}
+  #segA > .face > .frame{border-left:1px solid rgba(168,148,96,.32)}
+  
+  #segC > .face > .frame{border-right:1px solid rgba(168,148,96,.32)}
+
+  /* 摊平后盖在整张纸上的那层：一整个内框 + 三道折痕。
+     分段的内框在接缝处会错开半像素、各自收口，看着像四张卡拼的；这一层把它对成一整张纸。 */
+  .sheet{position:absolute;inset:0;pointer-events:none;transform:translateZ(.9px);opacity:0}
+  .sheet .sfr{position:absolute;inset:13px;border:1px solid rgba(168,148,96,.32)}
+  /* 折痕：摊平后纸只是被压过，不该还留着一条沟。 */
+  .crease{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
+  .crease path{fill:none;stroke:#7C6446;stroke-linecap:round;vector-effect:non-scaling-stroke}
+  .crease .w{stroke-width:11;opacity:.008}
+  .crease .c{stroke-width:1.5;opacity:.020}
+
+  .in{
+    position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;text-align:center;
+  }
+  .face *{pointer-events:none}
+
+  /* ── 文字：跟着横版那套排法走 ──
+     封面的层级（小字引题 / 大字 / 洋文）照搬横版，只把字号收进 130 的折里。
+     每一折自成一段：封面、图、正文、落款，竖着读下来正好四段。 */
+  .kick{font-size:7.5px;letter-spacing:.4em;text-indent:.4em;color:#9C8C6C;text-transform:uppercase}
+  /* 占位符：细虚线托底，一眼看出这里等的是内容，不是成品文案 */
+  .ph{border-bottom:1px dashed rgba(160,140,100,.50);padding-bottom:1px;color:#8C7C60}
+  .ttl{margin:11px 0 0;font-size:32px;font-weight:600;letter-spacing:.26em;text-indent:.26em;line-height:1.12;color:#2C251C}
+  #stageV .ttl{font-size:31px}
+  .en{margin:8px 0 0;font-size:9.5px;letter-spacing:.5em;text-indent:.5em;color:#A8946E;font-style:italic}
+  .rule{width:44px;height:8px;margin-top:9px;color:#C0AE86}
+  .rule svg{display:block;width:100%;height:100%}
+
+  #seg1 > .face > .in{padding:14px 22px 12px}
+  #seg2 > .face > .in{padding:8px 18px 10px}
+  #seg3 > .face > .in{padding:9px 18px 10px}
+  #seg4 > .face > .in{padding:10px 18px 11px}
+
+  /* 属性 · 性格 */
+  .tr-a{font-size:7.6px;letter-spacing:.05em;color:#91815F;white-space:nowrap}
+  #seg2 > .face > .in > .tr-a{margin-top:10px;font-size:7.4px;letter-spacing:.02em}
+  .sec-h{font-size:7px;letter-spacing:.34em;text-indent:.34em;color:#A3936E}
+  .tr-p{margin-top:5px;font-size:9px;letter-spacing:.03em;line-height:1.7;color:#463D31}
+
+  /* ── 两颗苹果 ── */
+  .pair{display:flex;align-items:flex-end;gap:5px}
+  .pair .ap{display:flex;flex-direction:column;align-items:center}
+  .pair .ap-i{display:block}
+  .pair svg{display:block}
+  #stageV .pair{height:66px}
+  #stageV .ap .ap-i{width:58px;height:56px;transform:rotate(-4deg)}
+  #stageV .ap:nth-child(2) .ap-i{width:50px;height:48px;transform:rotate(5deg);margin-bottom:2px}
+  #stageH .pair{margin:20px 0 0;height:86px}
+  #stageH .ap .ap-i{width:66px;height:64px;transform:rotate(-4deg)}
+  #stageH .ap:nth-child(2) .ap-i{width:56px;height:54px;transform:rotate(5deg);margin-bottom:2px}
+
+  /* ── 横版封面：照以前那版的规格（8.5 / 40 / 11 + 饰线 + 两颗果 + 日期）──
+     上一版我把属性、性格、日期全塞进中段的 .in，整块被挤成一小坨，
+     结果"长明"缩得跟小注似的 —— 那就是"标题没了"。封面就只放封面该有的东西。 */
+  #stageH .kick{font-size:8.5px;letter-spacing:.42em;text-indent:.42em}
+  #stageH .ttl{font-size:40px;margin-top:16px;letter-spacing:.24em;text-indent:.24em}
+  #stageH .en{font-size:11px;margin-top:9px}
+  #stageH .rule{width:58px;margin-top:15px;opacity:.75}
+  #stageH #segB .date{margin-top:20px;font-size:10px}
+  /* 横版落款：中折日期上方补「角色名」占位，与竖版第四折呼应 */
+  #stageH #segB .sign{font-size:11px;letter-spacing:.24em;text-indent:.24em;color:#4A4136;margin-top:15px}
+  #stageH #segB .sign + .date{margin-top:7px}
+
+  /* 横版右段：竖排寄语在上，属性/性格压在最下面，不跟封面抢 */
+  #segC > .face > .in{justify-content:center;gap:20px}
+  /* 属性那两行不能压在烟花上（纸上有墨，再叠字就糊），挪到下半页的空白里 */
+  #segC > .face > .in .tr{
+    position:absolute;left:0;right:0;bottom:42px;
+    display:flex;flex-direction:column;align-items:center;gap:5px;padding:0 22px;
+  }
+  #segC > .face > .in .tr-a{font-size:7.4px;letter-spacing:.02em;white-space:nowrap;color:#8A7A58}
+  #segC > .face > .in .tr-p{font-size:8.4px;letter-spacing:.02em;color:#4A4136;margin-top:0}
+  .ap-n{margin-top:5px;font-size:8.5px;letter-spacing:.2em;text-indent:.2em;color:#6A5B42}
+  #stageV .ap-n{font-size:8px;margin-top:3px}
+
+  .date{font-size:9px;letter-spacing:.28em;text-indent:.28em;color:#9A8B6B}
+  #seg4 > .face > .in > .date{margin-top:10px}
+
+  /* ── 占位格 ── */
+  .slot{
+    width:86%;text-align:left;
+    border:1px dashed rgba(152,126,92,.30);
+    background:rgba(246,238,220,.16);
+    padding:6px 9px 7px;
+  }
+  .sl-h{display:flex;align-items:center;gap:5px;font-size:7px;letter-spacing:.2em;color:#9B8968}
+  .sl-h i{display:block;width:3.5px;height:3.5px;border-radius:50%;background:#B4472E;opacity:.6;flex:none}
+  .sl-b{margin-top:3px;font-size:8.2px;line-height:1.75;letter-spacing:.05em;color:#8E806A}
+  .sl-b em{font-style:normal;color:#B0A48E;letter-spacing:.06em}
+
+  /* 竖排的框先留着，以后要用 */
+  /* ── 竖排占位格 ── */
+  .slotv{
+    height:auto;min-height:88px;
+    writing-mode:vertical-rl;text-orientation:upright;
+    border:1px dashed rgba(152,126,92,.44);
+    background:rgba(246,238,220,.18);
+    padding:5px 6px;
+  }
+  .slotv .lb{display:inline-block;margin-left:5px}
+  .slotv .tx{
+    display:inline-block;font-size:8px;letter-spacing:.1em;line-height:1.4;color:#8E806A;
+  }
+  .slotv .tx em{font-style:normal;color:#B0A48E}
+
+  .note{font-size:11.5px;letter-spacing:.2em;line-height:2.1;color:#5C5140}
+  .note.v{writing-mode:vertical-rl;text-orientation:upright;letter-spacing:.28em;line-height:2.25;color:#4A4136}
+  /* 折3：左边竖排三行诗（一句一列，右起读），右边角色寄语 */
+  .in.row2{flex-direction:row;justify-content:center;align-items:center;gap:14px}
+  .poem{display:flex;flex-direction:column;align-items:center;gap:0;height:auto;flex:none}
+  .poem .ln{
+    font-size:10px;letter-spacing:.2em;text-indent:.2em;line-height:2.05;color:#4A4136;
+    white-space:nowrap;                 /* 一句一行，横着读，不许折行 */
+  }
+  /* 折3：整页只放那三行诗 —— 横版左段就是这么排的，一页一件事。
+     三列竖排、右起读，靠下压一枚「守」；别在这一页再塞别的东西。 */
+  #seg3 > .face > .in{padding:10px 16px}
+  #seg3 > .face > .in > .poem{height:auto;gap:0}
+  #seg3 > .face > .in > .poem .ln{font-size:10.5px;letter-spacing:.3em;text-indent:.3em}
+  /* 寄语页：来源小标（角色 / AI / 字卡），压在寄语上方一行 */
+  .pm-cap{font-size:7px;letter-spacing:.24em;text-indent:.24em;color:#A08C68;margin:0 0 7px;white-space:nowrap}
+  .pm-cap b{font-weight:400;color:#8C7A5C}
+
+  /* 折4：落款页 —— 角色名占位 + 日期 + 印；寄语已移到折3单独一页 */
+  #seg4 > .face > .in{padding:14px 24px 12px;gap:0;justify-content:center}
+  #seg4 > .face > .in > .sign{font-size:11.5px;letter-spacing:.22em;text-indent:.22em;color:#4A4136}
+  #seg4 > .face > .in > .date{margin-top:9px}
+
+
+  .seal{
+    position:absolute;right:22px;bottom:16px;
+    width:20px;height:20px;display:grid;place-items:center;
+    border:1.5px solid #B4472E;border-radius:2px;
+    color:#B4472E;font-size:10.5px;line-height:1;opacity:.8;letter-spacing:0;
+  }
+  .seal.left{left:20px;right:auto}
+
+  /* ── 捏住提示 ── */
+  .hint{
+    position:absolute;left:50%;transform:translateX(-50%);
+    display:flex;flex-direction:column;align-items:center;gap:6px;
+    pointer-events:none;z-index:30;transition:opacity .18s linear;
+  }
+  .hint .tx{font-size:11.5px;letter-spacing:.18em;color:#6E6047;white-space:nowrap;text-indent:.18em}
+  .hint .arrow{width:16px;height:22px;color:#9C8C6C;animation:bob 1.6s ease-in-out infinite}
+  @keyframes bob{
+    0%,100%{transform:translateY(3px);opacity:.55}
+    50%{transform:translateY(-4px);opacity:.95}
+  }
+
+  /* ── 底部控制 ── */
+  .bar{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:8px;padding:0 16px 20px;z-index:20}
+  .bar button{
+    font-family:inherit;font-size:12.5px;letter-spacing:.14em;text-indent:.14em;
+    color:#4A4136;background:#FBF7EA;
+    border:1px solid rgba(140,120,84,.38);border-radius:2px;
+    padding:9px 16px;cursor:pointer;
+    transition:background .16s,color .16s,border-color .16s;
+  }
+  .bar button:hover{background:#F3EEDC;border-color:rgba(140,120,84,.6)}
+  .bar button:active{background:#E8E2CE}
+  .bar button.on{background:#4A4136;color:#F8F4E6;border-color:#4A4136}
+  .bar .split{width:1px;background:rgba(140,120,84,.28);margin:2px 4px}
+  .tip{
+    flex:none;margin:0 0 10px;font-size:11.5px;color:#8A6B4A;letter-spacing:.06em;
+    text-align:center;padding:0 20px;display:none;line-height:1.6;
+  }
+  .tip.show{display:block}
+
+  #btnModeV,#btnModeH,.bar .split{display:none !important}
+  @media (max-width:520px){
+    .hud p{display:none}
+    .hud{padding-top:10px}
+    .hud h1{font-size:13px}
+    .bar{padding-bottom:14px;gap:6px}
+    .bar button{padding:8px 11px;font-size:11.5px;letter-spacing:.1em}
+  }
+  @media (min-width:561px){
+    .hud p{display:block}
+  }
+
+  /* ══════════════════════════════════════════════════════════
+     竖版版式生成器
+     ----------------------------------------------------------
+     每折四套排布（封面 c1-c4 / 果页 f1-f4 / 诗页 p1-p4 / 落款 s1-s4），
+     乘起来 256 种。`data-lay` 一换，这一折的整体版式就换掉。
+     果都由 apple-sketch 画，deco 是插图层（在文字下面），pair 是那对带名字的主角。
+     纸、墨、折法一概不动 —— 这里只动版面。
+     ══════════════════════════════════════════════════════════ */
+  #stageV .deco{position:absolute;inset:0;pointer-events:none;z-index:0}
+  #stageV .deco .ap{position:absolute;display:block;line-height:0}
+  /* 插画里的果跟随 .ap 的 width，不要套用主角果那套固定 58×56 */
+  #stageV .deco .ap .ap-i{width:100%;height:auto;transform:none}
+  #stageV .deco .ap svg{display:block;width:100%;height:auto}
+  #stageV .deco .ap-n{display:none}
+  #stageV .in{z-index:1}
+  /* 默认四折各补一颗小果：封面右上 / 寄语右下 / 落款左下 */
+  #seg1[data-lay="c1"] > .face > .deco .ap{right:26px;top:20px;width:30px;transform:rotate(6deg);opacity:.88}
+  #seg3[data-lay="p1"] > .face > .deco .ap{right:20px;bottom:18px;width:30px;transform:rotate(8deg);opacity:.88}
+  #seg4[data-lay="s1"] > .face > .deco .ap{left:22px;bottom:16px;width:28px;transform:rotate(-8deg);opacity:.86}
+
+  /* ── 封面 c1：经典居中（默认那版）── */
+
+  /* ── 封面 c2：大果在上，小标题在下 ── */
+  #seg1[data-lay="c2"] > .face > .in{padding:0}
+  #seg1[data-lay="c2"] > .face > .in > .kick,
+  #seg1[data-lay="c2"] > .face > .in > .ttl,
+  #seg1[data-lay="c2"] > .face > .in > .en{position:absolute;left:0;right:0;text-align:center;margin:0}
+  #seg1[data-lay="c2"] > .face > .in > .kick{top:10px}
+  #seg1[data-lay="c2"] > .face > .in > .ttl{bottom:30px;font-size:22px;letter-spacing:.3em;text-indent:.3em}
+  #seg1[data-lay="c2"] > .face > .in > .en{bottom:16px;font-size:8.5px}
+  #seg1[data-lay="c2"] > .face > .in > .rule{display:none}
+  #seg1[data-lay="c2"] > .face > .deco .ap{left:50%;top:20px;width:44px;margin-left:-22px;transform:rotate(-3deg)}
+
+  /* ── 封面 c3：竖排标题靠右，一颗果在左 ── */
+  #seg1[data-lay="c3"] > .face > .in{padding:0}
+  #seg1[data-lay="c3"] > .face > .in > .kick{position:absolute;left:0;right:0;top:11px;text-align:center}
+  #seg1[data-lay="c3"] > .face > .in > .ttl{
+    position:absolute;right:30px;top:26px;margin:0;
+    writing-mode:vertical-rl;text-orientation:upright;
+    font-size:28px;letter-spacing:.28em;line-height:1;
+  }
+  #seg1[data-lay="c3"] > .face > .in > .en{
+    position:absolute;right:70px;top:34px;margin:0;
+    writing-mode:vertical-rl;letter-spacing:.3em;font-size:8px;
+  }
+  #seg1[data-lay="c3"] > .face > .in > .rule{display:none}
+  #seg1[data-lay="c3"] > .face > .deco .ap{left:40px;top:42px;width:66px;transform:rotate(5deg)}
+
+  /* ── 封面 c4：两颗果分列左右，标题居中 ── */
+  #seg1[data-lay="c4"] > .face > .in{padding:0}
+  #seg1[data-lay="c4"] > .face > .in > .kick,
+  #seg1[data-lay="c4"] > .face > .in > .ttl,
+  #seg1[data-lay="c4"] > .face > .in > .en{position:absolute;left:0;right:0;text-align:center;margin:0}
+  #seg1[data-lay="c4"] > .face > .in > .kick{top:12px}
+  #seg1[data-lay="c4"] > .face > .in > .ttl{top:40px;font-size:26px;letter-spacing:.3em;text-indent:.3em}
+  #seg1[data-lay="c4"] > .face > .in > .en{top:80px;font-size:8.5px}
+  #seg1[data-lay="c4"] > .face > .in > .rule{bottom:22px;margin-top:0;position:absolute;left:50%;margin-left:-22px}
+  #seg1[data-lay="c4"] > .face > .deco .ap:nth-child(1){left:26px;top:44px;width:50px;transform:rotate(-7deg)}
+  #seg1[data-lay="c4"] > .face > .deco .ap:nth-child(2){right:26px;top:50px;width:44px;transform:rotate(7deg)}
+
+  /* ── 果页 f1：双果并排 + 属性 / 性格（字放大些，别挤成小注）── */
+  #seg2[data-lay="f1"] > .face > .in > .tr-a{margin-top:12px;font-size:7.8px;letter-spacing:.04em}
+  #seg2[data-lay="f1"] > .face > .in > .tr-p{margin-top:6px;font-size:9.6px;line-height:1.65}
+
+  /* ── 果页 f2：两果斜排在左，文字块在右 ── */
+  #seg2[data-lay="f2"] > .face > .in{padding:0}
+  #seg2[data-lay="f2"] > .face > .in > .pair{
+    position:absolute;left:20px;top:26px;width:98px;height:auto;margin:0;
+    flex-direction:column;align-items:center;gap:0;
+  }
+  #seg2[data-lay="f2"] .ap .ap-i{width:70px;height:66px;transform:rotate(-5deg)}
+  #seg2[data-lay="f2"] .ap:nth-child(2){display:none}
+  #seg2[data-lay="f2"] > .face > .in > .tr-a{
+    position:absolute;left:132px;right:16px;top:32px;margin:0;
+    text-align:left;white-space:normal;font-size:7.6px;line-height:1.75;
+  }
+  #seg2[data-lay="f2"] > .face > .in > .tr-p{
+    position:absolute;left:132px;right:16px;top:72px;margin:0;
+    text-align:left;font-size:9.6px;line-height:1.75;
+  }
+
+  /* ── 果页 f3：一大一小错落，性格句竖排在右 ── */
+  #seg2[data-lay="f3"] > .face > .in{padding:0}
+  #seg2[data-lay="f3"] > .face > .in > .pair{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #seg2[data-lay="f3"] .ap:nth-child(1){position:absolute;left:40px;top:12px}
+  #seg2[data-lay="f3"] .ap .ap-i{width:64px;height:60px;transform:rotate(-6deg)}
+  #seg2[data-lay="f3"] .ap:nth-child(2){position:absolute;right:58px;top:34px;margin:0}
+  #seg2[data-lay="f3"] .ap:nth-child(2) .ap-i{width:44px;height:42px;transform:rotate(8deg)}
+  #seg2[data-lay="f3"] > .face > .in > .tr-a{position:absolute;left:0;right:0;bottom:28px;margin:0;font-size:7.4px}
+  #seg2[data-lay="f3"] > .face > .in > .tr-p{
+    position:absolute;left:0;right:0;bottom:8px;margin:0;
+    text-align:center;font-size:9.6px;line-height:1.5;
+  }
+
+  /* ── 果页 f4：三颗果一排（日冕 / 月引 / 随机一颗），两行字压在下面 ── */
+  #seg2[data-lay="f4"] > .face > .in > .pair{display:none}
+  #seg2[data-lay="f4"] > .face > .deco{z-index:0}
+  #seg2[data-lay="f4"] > .face > .in{padding:0}
+  #seg2[data-lay="f4"] > .face > .in > .tr-a{position:absolute;left:0;right:0;top:82px;margin:0;font-size:7.6px}
+  #seg2[data-lay="f4"] > .face > .in > .tr-p{position:absolute;left:0;right:0;top:99px;margin:0;font-size:9.4px}
+  #seg2[data-lay="f4"] > .face > .deco .ap:nth-child(1){left:52px;top:10px;width:46px;transform:rotate(-6deg)}
+  #seg2[data-lay="f4"] > .face > .deco .ap:nth-child(2){left:146px;top:4px;width:58px;transform:rotate(2deg)}
+  #seg2[data-lay="f4"] > .face > .deco .ap:nth-child(3){right:54px;top:12px;width:42px;transform:rotate(7deg)}
+  #seg2[data-lay="f4"] > .face > .deco .ap-n{display:block;font-size:7px;letter-spacing:.14em;text-indent:.14em;color:#6A5B42;margin-top:4px;text-align:center}
+
+  /* ── 诗页 p1：三列竖排、右起（默认）── */
+
+  /* ── 诗页 p2：连成一列竖排，字舒展，右下角一颗小果 ── */
+  #seg3[data-lay="p2"] > .face > .in{padding:0}
+  #seg3[data-lay="p2"] > .face > .in > .poem{
+    position:absolute;left:24px;top:22px;height:auto;align-items:flex-start;text-align:left;
+  }
+  #seg3[data-lay="p2"] > .face > .in > .poem .ln{font-size:10px;letter-spacing:.24em;text-indent:0}
+  #seg3[data-lay="p2"] > .face > .deco .ap{right:14px;bottom:10px;width:58px;transform:rotate(7deg);opacity:.92}
+
+  /* ── 诗页 p3：横排三行居左，上方一颗小果 ── */
+  #seg3[data-lay="p3"] > .face > .in{padding:0}
+  #seg3[data-lay="p3"] > .face > .in > .poem{
+    position:absolute;left:0;right:0;top:44px;height:auto;align-items:center;text-align:center;
+  }
+  #seg3[data-lay="p3"] > .face > .in > .poem .ln{
+    display:block;font-size:10px;letter-spacing:.2em;text-indent:.2em;line-height:2.05;
+  }
+  #seg3[data-lay="p3"] > .face > .deco .ap{left:28px;top:10px;width:24px;transform:rotate(-5deg);opacity:.92}
+
+  /* ── 诗页 p4：竖排靠右，左下角一颗大果压到纸边 ── */
+  #seg3[data-lay="p4"] > .face > .in{padding:0}
+  #seg3[data-lay="p4"] > .face > .in > .poem{
+    position:absolute;right:32px;top:38px;height:auto;align-items:flex-end;text-align:right;
+  }
+  #seg3[data-lay="p4"] > .face > .in > .poem .ln{font-size:10px;letter-spacing:.24em;text-indent:0}
+  #seg3[data-lay="p4"] > .face > .deco .ap{left:6px;bottom:-4px;width:62px;transform:rotate(-8deg);opacity:.92}
+
+  /* ── 落款 s1：角色名居中，日期在下，印落右下（默认）── */
+
+  /* ── 落款 s2：落款靠左上，日期紧随，右下角一颗小果 ── */
+  #seg4[data-lay="s2"] > .face > .in{padding:22px 24px 16px;gap:0;justify-content:flex-start;align-items:flex-start;text-align:left}
+  #seg4[data-lay="s2"] > .face > .in > .date{margin-top:7px}
+  #seg4[data-lay="s2"] > .face > .deco .ap{left:16px;bottom:10px;width:28px;transform:rotate(-9deg);opacity:.85}
+
+  /* ── 落款 s3：角色名与日期各压一条虚线 ── */
+  #seg4[data-lay="s3"] > .face > .in{padding:0}
+  #seg4[data-lay="s3"] > .face > .in > .sign{
+    position:absolute;left:28px;right:28px;top:18px;margin:0;text-align:left;
+    border-bottom:1px dashed rgba(152,126,92,.42);padding:0 0 6px;
+  }
+  #seg4[data-lay="s3"] > .face > .in > .date{
+    position:absolute;left:28px;right:28px;top:58px;margin:0;text-align:left;
+    border-bottom:1px dashed rgba(152,126,92,.42);padding:0 0 6px;
+  }
+  #seg4[data-lay="s3"] > .face > .seal{right:24px;bottom:14px}
+
+  /* ── 落款 s4：角色名与日期左右并列，左下角一颗小果 ── */
+  #seg4[data-lay="s4"] > .face > .in{
+    padding:0 16px;display:flex;flex-direction:row;gap:12px;align-items:center;justify-content:center;
+  }
+  #seg4[data-lay="s4"] > .face > .in > .date{margin:0}
+  #seg4[data-lay="s4"] > .face > .deco .ap{left:4px;bottom:-2px;width:24px;transform:rotate(-10deg);opacity:.82}
+
+  /* ── 版式面板 ── */
+  .gen{position:fixed;right:14px;top:50%;transform:translateY(-50%);z-index:60;font-size:11px}
+  .gen-tab{
+    display:none;position:fixed;right:10px;bottom:74px;z-index:61;
+    width:38px;height:38px;border-radius:50%;
+    border:1px solid rgba(140,120,84,.42);background:#FBF7EA;color:#6A5B42;
+    font-family:inherit;font-size:12px;letter-spacing:0;cursor:pointer;
+    box-shadow:0 2px 8px rgba(90,70,40,.12);
+  }
+  .gen-body{
+    width:166px;background:rgba(251,247,234,.94);
+    border:1px solid rgba(140,120,84,.34);border-radius:3px;
+    padding:10px 11px 11px;box-shadow:0 6px 20px rgba(90,70,40,.10);
+    display:none;
+  }
+  body.gen-open .gen-body{display:block}
+  .gen-h{
+    display:flex;align-items:center;justify-content:space-between;
+    font-size:10px;letter-spacing:.24em;color:#8E7F60;margin-bottom:8px;
+  }
+  .gen-x{border:none;background:none;font-size:14px;line-height:1;color:#A09078;cursor:pointer;padding:2px 4px}
+  .gen-code{
+    font-size:12.5px;letter-spacing:.16em;color:#3D3528;
+    border-bottom:1px solid rgba(140,120,84,.22);padding-bottom:8px;margin-bottom:8px;
+  }
+  .gen-run{
+    width:100%;font-family:inherit;font-size:11.5px;letter-spacing:.2em;text-indent:.2em;
+    padding:7px 0;border:1px solid #4A4136;background:#4A4136;color:#F8F4E6;
+    cursor:pointer;border-radius:2px;
+  }
+  .gen-run:active{background:#3A332A}
+  .gen-rows{margin:9px 0 0;display:flex;flex-direction:column;gap:5px}
+  .gen-row{display:flex;align-items:center;gap:4px}
+  .gen-row .lb{width:30px;flex:none;font-size:9.5px;color:#9B8B6C;letter-spacing:.1em}
+  .gen-row button{
+    flex:1;font-family:inherit;font-size:10px;letter-spacing:0;
+    padding:3px 0;border:1px solid rgba(140,120,84,.34);background:#FBF7EA;
+    color:#6A5B42;cursor:pointer;border-radius:2px;
+  }
+  .gen-row button.on{background:#4A4136;color:#F8F4E6;border-color:#4A4136}
+  .gen-copy{
+    width:100%;margin-top:9px;font-family:inherit;font-size:10.5px;letter-spacing:.14em;text-indent:.14em;
+    padding:6px 0;border:1px solid rgba(140,120,84,.4);background:none;color:#6A5B42;
+    cursor:pointer;border-radius:2px;
+  }
+  .gen-copy.done{color:#B4472E;border-color:rgba(180,71,46,.5)}
+  /* ── ?bare：总览页里只留纸本身 ── */
+  body.bare .hud,
+  body.bare .bar,
+  body.bare .gen{display:none !important}
+  body.bare .stage-wrap{padding:0;height:100vh}
+  body.bare .zoom{pointer-events:none}
+  /* 聊天里点开贺卡：?bare&auto&live&trans → 透明底、可拖拽捏起、自动展开 */
+  body.bare.live .zoom{pointer-events:auto}
+  body.trans{background:transparent}
+
+  @media (max-width:860px){
+    .gen{top:auto;bottom:0;transform:none}
+    .gen-tab{display:block}
+    /* 窄屏：面板落到底部，四行摊成 2×2，别挡住整张卡的中段 */
+    .gen-body{
+      position:fixed;left:10px;right:10px;bottom:118px;width:auto;
+      max-height:none;overflow:visible;padding:9px 10px 8px;
+    }
+    .gen-h{margin-bottom:6px}
+    .gen-code{white-space:nowrap;font-size:12px;letter-spacing:.12em;padding-bottom:6px;margin-bottom:6px}
+    .gen-run{padding:6px 0;font-size:11px;letter-spacing:.16em}
+    .gen-rows{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;margin-top:7px}
+    .gen-row .lb{width:26px;font-size:9px}
+    .gen-row button{padding:4px 0}
+    .gen-copy{margin-top:7px;padding:5px 0}
+  }
+
+  /* ── ?embed：正式项目全屏送达弹层里用 ──
+     去掉工具的顶栏/面板/底钮，只留纸本身；底色透明，深色遮罩由外层弹层给 */
+  html.embed,body.embed{background:#0e0c14}
+  body.embed .hud,
+  body.embed .bar,
+  body.embed .gen,
+  body.embed .hint,
+  body.embed #tip{display:none !important}
+  body.embed .stage-wrap{padding:0;height:100vh}
+  body.embed .zoom{pointer-events:auto}
+  body.embed .ph{border-bottom:none;padding-bottom:0}
+  body.embed .pair .ap-i svg{display:block;width:100%;height:auto}
+  body.embed .poem{width:100%}
+  body.embed .pm-txt{font-size:10.4px;letter-spacing:.12em;line-height:1.95;color:#4A4136;
+    width:100%;max-width:250px;margin:0 auto;text-align:center;white-space:normal;word-break:break-word}
+  body.embed .pm-cap{margin-bottom:8px}
+  body.embed .en{color:#8C7A5C}
+  body.embed #poemH{height:auto !important;max-height:252px;font-size:12px;letter-spacing:.22em}
+  body.embed .note.v{overflow:hidden}
+</style>
+</head>
+<body class="mode-v">
+
+<div class="hud">
+  <h1>元旦贺卡 · 折展</h1>
+  <p>竖版：一张纸四折，正反交替叠成一叠，捏住最上层往上拽，一层层拉开。横版：一张长信三折。</p>
+</div>
+
+<div class="stage-wrap">
+  <div class="zoom" id="zoom">
+
+    <!-- ══ 竖版四折：手机用 ══
+         锚在第三折：seg3 钉在 260–390 不动，seg2 ⊃ seg1 挂在它上边往上展，
+         seg4 挂在它下边往下展。每段绕自己那条折痕转，父段转动自动带着子段走。 -->
+    <div class="stage" id="stageV">
+      <div class="hint" id="hintV">
+        <svg class="arrow" viewBox="0 0 16 22" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M8 20V4M2.6 9.4L8 3.6l5.4 5.8"></path>
+        </svg>
+        <span class="tx">捏住最上层，往上拽</span>
+      </div>
+      <div class="floor" id="floorV"></div>
+
+      <div class="rim" id="rimV">
+
+        <!-- ③ 第三折：锚。整叠都压在它身上，拉的时候它一动不动 -->
+        <div class="seg" id="seg3">
+            <div class="face f">
+              <div class="ptex"></div>
+              <div class="fire"></div>
+              <div class="frame"></div>
+              <div class="deco"></div>
+              <div class="in">
+                <div class="poem">
+                  <div class="pm-cap">苹果寄语 · <b id="srcLabel">角色</b></div>
+                  <span class="ln">（苹果的寄语 · 第一行）</span>
+                  <span class="ln">（第二行占位 · 最多三行）</span>
+                  <span class="ln" id="srcLine">（角色模式 · 角色写的寄语）</span>
+                </div>
+              </div>
+            </div>
+            <div class="face b"></div>
+
+            <!-- ② 第二折：两颗果 -->
+            <div class="seg" id="seg2">
+              <div class="face f">
+                <div class="ptex"></div>
+                <div class="fire"></div>
+                <div class="frame"></div>
+                <div class="deco"></div>
+                <div class="in">
+                  <div class="pair" data-pair="v"></div>
+                  <div class="tr-a" id="attrV"></div>
+                  <div class="tr-p" id="loreV"></div>
+                </div>
+              </div>
+              <div class="face b"></div>
+
+            </div>
+
+            <div class="seg" id="seg1">
+              <div class="face f">
+                <div class="ptex"></div>
+                <div class="fire"></div>
+                <div class="frame"></div>
+                <div class="deco"></div>
+                <div class="in">
+                  <div class="kick">Two Apples · One Wish</div>
+                  <div class="ttl"><span class="ph">苹果名</span></div>
+                  <div class="en"><span class="ph">English Name</span></div>
+                  <div class="rule" aria-hidden="true">
+                    <svg viewBox="0 0 44 8" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M2 5C11 3 21 6 30 4 36 2.8 40 4.6 42 4"/></svg>
+                  </div>
+                </div>
+              </div>
+              <div class="face b"></div>
+            </div>
+
+          <!-- ④ 最下一折：寄语落款（挂在第三折下边，往下一路摊开） -->
+          <div class="seg" id="seg4">
+            <div class="face f">
+              <div class="ptex"></div>
+              <div class="fire"></div>
+              <div class="frame"></div>
+              <div class="deco"></div>
+              <div class="in">
+                <div class="sign"><span class="ph">角色名</span></div>
+                <div class="date">二〇二七年一月一日</div>
+              </div>
+              <div class="seal">愿</div>
+            </div>
+            <div class="face b"></div>
+          </div>
+        </div>
+
+        <div class="sheet">
+          <div class="sfr"></div>
+          <svg class="crease" viewBox="0 0 354 520" width="354" height="520" aria-hidden="true">
+            <path class="w" d="M0 129.4C58 128.2 126 130.8 196 130.1c54-.5 104 .8 158 1.9"/>
+            <path class="c" d="M0 129.4C58 128.2 126 130.8 196 130.1c54-.5 104 .8 158 1.9"/>
+            <path class="w" d="M0 260.6C74 261.7 140 259.2 214 260.4c44 .7 96-.5 140-1.9"/>
+            <path class="c" d="M0 260.6C74 261.7 140 259.2 214 260.4c44 .7 96-.5 140-1.9"/>
+            <path class="w" d="M0 390.4C66 389.3 138 391.6 208 390.6c48-.6 100 .4 146 1.7"/>
+            <path class="c" d="M0 390.4C66 389.3 138 391.6 208 390.6c48-.6 100 .4 146 1.7"/>
+          </svg>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- ══ 横版长信：宽屏用 ══ -->
+    <div class="stage" id="stageH">
+      <div class="hint" id="hintH">
+        <svg class="arrow" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8H2M12.6 2.6l5.8 5.4-5.8 5.4"></path>
+        </svg>
+        <span class="tx">捏住最上层，往左掀</span>
+      </div>
+      <div class="floor" id="floorH"></div>
+
+      <div class="rim" id="rimH">
+        <div class="seg" id="segA">
+          <div class="face f">
+            <div class="ptex"></div>
+            <div class="fire"></div>
+            <div class="frame"></div>
+            <div class="in">
+              <!-- 横版左翼：竖排寄语占位，文字与竖版第三折同源（setSrc 一起改） -->
+              <div class="note v" id="poemH" style="height:236px;font-size:12.5px">（苹果的寄语 · 第一行）<br>（第二行占位 · 最多三行）<br><span id="srcLineH">（角色模式 · 角色寄语）</span></div>
+            </div>
+          </div>
+          <div class="face b"></div>
+          <div class="spine"></div>
+        </div>
+
+        <div class="seg" id="segB">
+          <div class="face f">
+            <div class="ptex"></div>
+            <div class="fire"></div>
+            <div class="frame"></div>
+            <div class="in">
+              <div class="kick">Two Apples · One Wish</div>
+              <div class="ttl"><span class="ph">苹果名</span></div>
+              <div class="en"><span class="ph">English Name</span></div>
+              <div class="rule" aria-hidden="true">
+                <svg viewBox="0 0 58 8" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round"><path d="M2 5C14 2.6 26 6.2 38 3.8 46 2.2 52 5 56 4"/></svg>
+              </div>
+              <div class="pair" data-pair="h"></div>
+              <div class="sign"><span class="ph">角色名</span></div>
+              <div class="date">二〇二七年一月一日</div>
+            </div>
+          </div>
+          <div class="face b"></div>
+        </div>
+
+        <div class="seg" id="segC">
+          <div class="face f">
+            <div class="ptex"></div>
+            <div class="fire"></div>
+            <div class="frame"></div>
+            <div class="in">
+              <!-- 横版右翼：竖排性格描述占位；属性一行横排在下面（不再重复放一行性格描述） -->
+              <div class="note v" style="font-size:12px">（性格描述）<br>（占位）</div>
+              <div class="tr">
+                <div class="tr-a" id="attrH"></div>
+              </div>
+            </div>
+            <div class="seal">愿</div>
+          </div>
+          <div class="face b"></div>
+          <div class="spine"></div>
+        </div>
+
+        <div class="sheet">
+          <div class="sfr"></div>
+          <svg class="crease" viewBox="0 0 900 420" width="900" height="420" aria-hidden="true">
+            <path class="w" d="M300.2 0C298.9 86 301.6 188 300.6 262c-.7 44-.4 104 1.2 158"/>
+            <path class="c" d="M300.2 0C298.9 86 301.6 188 300.6 262c-.7 44-.4 104 1.2 158"/>
+            <path class="w" d="M599.4 0C600.9 92 598.2 176 599.5 258c.9 48 .3 110-1.3 162"/>
+            <path class="c" d="M599.4 0C600.9 92 598.2 176 599.5 258c.9 48 .3 110-1.3 162"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div class="tip" id="tip">横版长信要 900px 宽，小屏上会缩得很小 —— 切回竖版看手机上的样子。</div>
+
+<div class="bar">
+  <button id="btnModeV" class="on">竖版四折（手机）</button>
+  <button id="btnModeH">横版长信（宽屏）</button>
+  <span class="split"></span>
+  <button id="btnFold">折起来</button>
+  <button id="btnOpen">展开</button>
+  <button id="btnReplay">再看一遍</button>
+</div>
+
+
+<div class="gen" id="gen">
+  <button class="gen-tab" id="genTab" type="button">版</button>
+  <div class="gen-body">
+    <div class="gen-h"><span>版式 · 随机</span><button class="gen-x" id="genX" type="button">×</button></div>
+    <div class="gen-code" id="genCode">C1 · F1 · P1 · S1</div>
+    <button class="gen-run" id="genRun" type="button">随机一套</button>
+    <div class="gen-rows" id="genRows"></div>
+    <div class="gen-row" id="genSrc">
+      <span class="lb">寄语</span>
+      <button type="button" data-src="char" class="on">角色</button>
+      <button type="button" data-src="ai">AI</button>
+      <button type="button" data-src="card">字卡</button>
+    </div>
+    <button class="gen-copy" id="genCopy" type="button">复制编号</button>
+  </div>
+</div>
+
+<script src="js/apple-sketch.js"></script>
+<script src="js/apple-lore.js"></script>
+<script>
+(function(){
+  'use strict';
+
+  /* ── ?embed#<encodeURIComponent(JSON)>：正式项目传进来的一张真卡数据 ──
+     { key, name, en, attr:[...], trait, note, pair, pairName, charName, date, by } */
+  var AC = null;
+  if (location.search.indexOf('embed') >= 0) {
+    document.documentElement.classList.add('embed');
+    document.body.classList.add('embed');
+    try {
+      if (location.hash.length > 1) AC = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+    } catch (e) { AC = null; }
+  }
+  function acEsc(v){
+    return String(v == null ? '' : v).replace(/[&<>"]/g, function(m){
+      return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[m];
+    });
+  }
+
+  var mode = (window.innerWidth >= 900) ? 'h' : 'v';
+  var p = 0, raf = null, animating = false;
+
+  var zoom   = document.getElementById('zoom');
+  var stageV = document.getElementById('stageV');
+  var stageH = document.getElementById('stageH');
+  var rimV   = document.getElementById('rimV');
+  var rimH   = document.getElementById('rimH');
+  var hintV  = document.getElementById('hintV');
+  var hintH  = document.getElementById('hintH');
+  var floorV = document.getElementById('floorV');
+  var floorH = document.getElementById('floorH');
+  var tipEl  = document.getElementById('tip');
+  var sheetV = document.querySelector('#stageV .sheet');
+  var sheetH = document.querySelector('#stageH .sheet');
+
+  /* ── 两颗果：成品按这一张卡的 key（成对款两颗；单颗就只放一颗）── */
+  var PAIR = (AC && AC.key) ? (AC.pair ? [AC.key, AC.pair] : [AC.key]) : ['a17', 'a18'];
+  var PAIR_NAMES = (AC && AC.key) ? [AC.name || '', AC.pairName || ''] : ['主果名', '配果名'];
+  var LORE = window.APPLE_LORE || {};
+  var APPS = window.SKETCH_APPLES || [];
+
+  function ap(k){
+    for (var i = 0; i < APPS.length; i++) if (APPS[i].k === k) return APPS[i];
+    return null;
+  }
+
+  function fillPairs(){
+    if (!window.makeSketchApple) return;
+    document.querySelectorAll('.pair').forEach(function(box){
+      var isH = box.getAttribute('data-pair').charAt(0) === 'h';
+      var big = isH ? 66 : 58;
+      box.innerHTML = PAIR.map(function(k, i){
+        var a = ap(k);
+        var nm = PAIR_NAMES[i] || '';
+        return '<div class="ap">' +
+                 '<div class="ap-i">' + window.makeSketchApple(a, { size: big - (i ? 8 : 0) }) + '</div>' +
+                 (nm ? '<div class="ap-n">' + acEsc(nm) + '</div>' : '') +
+               '</div>';
+      }).join('');
+    });
+  }
+  fillPairs();
+
+  /* ── 属性 / 性格：正式项目有这一颗的真数据就填真数据，没有就留占位 ── */
+  (function fillLore(){
+    var at = (AC && AC.attr && AC.attr.length) ? AC.attr.join(' · ') : '属性 · 属性 · 属性';
+    ['attrV','attrH'].forEach(function(id){
+      var el = document.getElementById(id);
+      if (el) el.textContent = at;
+    });
+    var tr = (AC && AC.trait) ? String(AC.trait) : '性格描述占位 · 一到两行';
+    ['loreV','loreH'].forEach(function(id){
+      var el = document.getElementById(id);
+      if (el) el.textContent = tr;
+    });
+  })();
+  /* 横版那对果是上面刚插进去的，再填一次 */
+  fillPairs();
+
+  /* ── 成品内容：标题 / 寄语 / 落款 / 横版右翼性格（放在背面克隆之前，透印才对得上）── */
+  if (AC) {
+    var setTxt = function(sel, txt){
+      Array.prototype.forEach.call(document.querySelectorAll(sel), function(el){ el.textContent = txt || ''; });
+    };
+    setTxt('#seg1 .ttl, #segB .ttl', AC.name || '长明');
+    setTxt('#seg1 .en, #segB .en', AC.en || '');
+    if (!AC.pair) setTxt('#seg1 .kick, #segB .kick', 'A LITTLE NEW YEAR GIFT');
+    var srcTxt = AC.by === 'ai' ? 'AI' : (AC.by === 'card' ? '字卡' : '角色');
+    var noteTxt = String(AC.note || '').trim() || '（这一颗没留话）';
+    var poem = document.querySelector('#seg3 .poem');
+    if (poem) {
+      poem.innerHTML = '<div class="pm-cap">苹果寄语 · <b>' + srcTxt + '</b></div>' +
+        '<div class="pm-txt">' + acEsc(noteTxt) + '</div>';
+    }
+    var poemH = document.getElementById('poemH');
+    if (poemH) poemH.textContent = noteTxt;
+    setTxt('#seg4 .sign .ph', AC.charName || '');
+    setTxt('#seg4 .date', AC.date || '');
+    setTxt('#segB .sign .ph', AC.charName || '');
+    setTxt('#segB .date', AC.date || '');
+    var loreH = document.querySelector('#segC > .face > .in > .note.v');
+    if (loreH) loreH.textContent = AC.trait || '';
+  }
+
+  /* ── 背面：把正面内容镜像压到纸背，做出透印 ──
+     克隆的那层要把纸纹和墨迹摘掉，否则等于在同一面上又叠了两层材质。 */
+  ['seg1','seg2','seg3','seg4','segA','segB','segC'].forEach(function(id){
+    var seg = document.getElementById(id);
+    var f = seg.querySelector('.face.f');
+    var b = seg.querySelector('.face.b');
+    var g = f.cloneNode(true);
+    g.className = 'ghost';
+    g.removeAttribute('id');
+    Array.prototype.forEach.call(g.querySelectorAll('.ptex,.fire,.frame,.seal,.deco'), function(n){
+      n.parentNode.removeChild(n);
+    });
+    Array.prototype.forEach.call(g.querySelectorAll('[id]'), function(n){ n.removeAttribute('id'); });
+    b.appendChild(g);
+  });
+
+
+  /* ══════════════════════════════════════════════════════════════
+     版式生成器
+     --------------------------------------------------------------
+     四条轴，各四套：封面 c / 果页 f / 诗页 p / 落款 s，4×4×4×4 = 256 种。
+     换的是版面，不是纸：纸纹、烟花墨迹、折法、四折的接缝一概不动。
+     苹果用 apple-sketch 现画 —— 同一套里互不重复，换一套就换一批，
+     所以「各种苹果」是随机出来的，不是写死的。
+     编号带一个 seed（四位数），同一个编号能还原成一模一样的一套
+     （每折版式 + 每颗果的品种都还原）。要复现就把编号发我。
+     ══════════════════════════════════════════════════════════════ */
+  var LAY = {
+    c: ['c1','c2','c3','c4'],
+    f: ['f1','f2','f3','f4'],
+    p: ['p1','p2','p3','p4'],
+    s: ['s1','s2','s3','s4']
+  };
+  var LAY_NAME = { c:'封面', f:'果页', p:'诗页', s:'落款' };
+  /* 每套版式要额外插几颗装饰果（0 表示这一页不放插画，靠 pair 或纯字） */
+  var DECO_N = {
+    c1:1, c2:1, c3:1, c4:2,
+    f1:0, f2:0, f3:0, f4:3,
+    p1:1, p2:1, p3:1, p4:1,
+    s1:1, s2:1, s3:0, s4:1
+  };
+  var lay = { c:'c1', f:'f1', p:'p1', s:'s1' };
+  var seed = 2027;
+
+  /* 小整数种子随机：同一个 seed 一定得到同一批果 */
+  function rngOf(sd){
+    var a = sd | 0;
+    return function(){
+      a = a + 0x6D2B79F5 | 0;
+      var t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  function segById(id){ return document.getElementById(id); }
+  function decoOf(id){
+    var seg = segById(id);
+    return seg ? seg.querySelector(':scope > .face.f > .deco') : null;
+  }
+
+  /* 从 24 颗里随机挑 n 颗，互不重复 */
+  function drawApples(n, rnd){
+    var pool = APPS.slice(), out = [];
+    for (var i = 0; i < n && pool.length; i++){
+      var k = Math.floor(rnd() * pool.length);
+      out.push(pool.splice(k, 1)[0]);
+    }
+    return out;
+  }
+
+  function applyDeco(id, code, rnd){
+    var box = decoOf(id);
+    if (!box) return;
+    var n = DECO_N[code] || 0;
+    if (!n || !window.makeSketchApple){ box.innerHTML = ''; return; }
+    box.innerHTML = drawApples(n, rnd).map(function(a){
+      return '<div class="ap"><div class="ap-i">' +
+               window.makeSketchApple(a, { size: 100 }) +
+             '</div><div class="ap-n">苹果名</div></div>';
+    }).join('');
+  }
+
+  function codeText(){
+    return lay.c.toUpperCase() + '·' + lay.f.toUpperCase() + '·' +
+           lay.p.toUpperCase() + '·' + lay.s.toUpperCase() + ' #' + seed;
+  }
+
+  function setLay(next, sd){
+    if (next){
+      for (var k in next){
+        if (LAY[k] && LAY[k].indexOf(next[k]) >= 0) lay[k] = next[k];
+      }
+    }
+    if (sd != null) seed = (sd >>> 0) % 10000;
+    var rnd = rngOf(seed * 2654435761 % 2147483647);
+    applyDeco('seg1', lay.c, rnd);
+    applyDeco('seg2', lay.f, rnd);
+    applyDeco('seg3', lay.p, rnd);
+    applyDeco('seg4', lay.s, rnd);
+    segById('seg1').setAttribute('data-lay', lay.c);
+    segById('seg2').setAttribute('data-lay', lay.f);
+    segById('seg3').setAttribute('data-lay', lay.p);
+    segById('seg4').setAttribute('data-lay', lay.s);
+    paintGen();
+    try { history.replaceState(null, '', '#' + lay.c + '-' + lay.f + '-' + lay.p + '-' + lay.s + '-' + seed); } catch(e){}
+  }
+
+  var genRows = null, genCode = null;
+  function paintGen(){
+    if (!genCode) return;
+    genCode.textContent = codeText();
+    if (!genRows) return;
+    Array.prototype.forEach.call(genRows.children, function(row){
+      var k = row.getAttribute('data-k');
+      Array.prototype.forEach.call(row.querySelectorAll('button'), function(b){
+        b.classList.toggle('on', b.getAttribute('data-v') === lay[k]);
+      });
+    });
+  }
+
+  function initGen(){
+    genRows = document.getElementById('genRows');
+    genCode = document.getElementById('genCode');
+    if (!genRows) return;
+
+    ['c','f','p','s'].forEach(function(k){
+      var row = document.createElement('div');
+      row.className = 'gen-row';
+      row.setAttribute('data-k', k);
+      row.innerHTML = '<span class="lb">' + LAY_NAME[k] + '</span>' +
+        LAY[k].map(function(v){
+          return '<button type="button" data-v="' + v + '">' + v.charAt(1) + '</button>';
+        }).join('');
+      genRows.appendChild(row);
+      row.addEventListener('click', function(e){
+        var b = e.target.closest('button');
+        if (!b) return;
+        var o = {}; o[k] = b.getAttribute('data-v');
+        setLay(o);
+      });
+    });
+
+    /* 寄语来源：角色（角色卡抽的那句）/ AI（AI 写的）/ 字卡（随机字卡） */
+    var SRC = {
+      char: { label:'角色', line:'（角色模式 · 角色寄语）' },
+      ai:   { label:'AI',   line:'（AI 模式 · AI 寄语）' },
+      card: { label:'字卡', line:'（字卡模式 · 随机字卡寄语）' }
+    };
+    var srcRow = document.getElementById('genSrc');
+    function setSrc(k){
+      var o = SRC[k] || SRC.char;
+      var lb = document.getElementById('srcLabel');
+      var ln = document.getElementById('srcLine');
+      var lh = document.getElementById('srcLineH');
+      if (lb) lb.textContent = o.label;
+      if (ln) ln.textContent = o.line;
+      if (lh) lh.textContent = o.line;
+      if (srcRow) Array.prototype.forEach.call(srcRow.querySelectorAll('button'), function(b){
+        b.classList.toggle('on', b.getAttribute('data-src') === k);
+      });
+    }
+    if (srcRow) srcRow.addEventListener('click', function(e){
+      var b = e.target.closest('button'); if (!b) return;
+      setSrc(b.getAttribute('data-src'));
+    });
+    setSrc('char');
+
+    document.getElementById('genRun').addEventListener('click', function(){
+      var o = {};
+      ['c','f','p','s'].forEach(function(k){ o[k] = LAY[k][Math.floor(Math.random()*4)]; });
+      setLay(o, Math.floor(Math.random()*10000));
+    });
+
+    document.getElementById('genCopy').addEventListener('click', function(){
+      var btn = this, tx = codeText();
+      var done = function(){ btn.classList.add('done'); btn.textContent = '已复制';
+        setTimeout(function(){ btn.classList.remove('done'); btn.textContent = '复制编号'; }, 1200); };
+      if (navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(tx).then(done, function(){ fallback(tx); done(); });
+      } else { fallback(tx); done(); }
+      function fallback(t){
+        var ta = document.createElement('textarea');
+        ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); } catch(e){}
+        document.body.removeChild(ta);
+      }
+    });
+
+    document.getElementById('genX').addEventListener('click', function(){
+      document.body.classList.remove('gen-open');
+    });
+    document.getElementById('genTab').addEventListener('click', function(){
+      document.body.classList.toggle('gen-open');
+    });
+    if (window.innerWidth > 860) document.body.classList.add('gen-open');
+
+    /* 从 hash 还原：#c2-f3-p1-s4-4821（大小写都认） */
+    var m = (location.hash || '').replace('#','').toLowerCase().split('-').filter(function(x){ return x !== ''; });
+    var restored = false;
+    if (m.length >= 5){
+      var o = { c:m[0], f:m[1], p:m[2], s:m[3] };
+      var sd = parseInt(m[4], 10);
+      if (LAY.c.indexOf(o.c) >= 0 && LAY.f.indexOf(o.f) >= 0 &&
+          LAY.p.indexOf(o.p) >= 0 && LAY.s.indexOf(o.s) >= 0){
+        setLay(o, isNaN(sd) ? seed : sd);
+        restored = true;
+      }
+    }
+    if (!restored) setLay(null, 2027);
+  }
+  initGen();
+
+  var VH = 520;      /* 竖版总高 */
+  var VF = 179.75;   /* 竖版每折的折叠角：几乎对折，厚度靠层间垫高，不靠张角 */
+  var HF = 176.6;    /* 横版同 */
+
+  function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+  function seg01(v,a,b){ return clamp((v-a)/(b-a),0,1); }
+  function easeInOut(t){ return t<.5 ? 2*t*t : 1-Math.pow(-2*t+2,2)/2; }
+  function easeOut(t){ return 1-Math.pow(1-t,3); }
+  /* 拉纸的手感：一拽就起、最后轻轻贴平。用 easeInOut 时前 20% 才走 8%，
+     看着像"先愣一下再动"，加上总时长本来就长，整体就慢得难受。 */
+  function easePull(t){ return 1-Math.pow(1-t,3); }
+  function shade(rot){ return (0.18*Math.abs(Math.sin(rot*Math.PI/180))).toFixed(3); }
+  /* 竖版纸片大、离镜头近，背光压到 .10 才不糊成一块黑板 */
+  function shadeV(rot){ return (0.10*Math.abs(Math.sin(rot*Math.PI/180))).toFixed(3); }
+  /* 翻页的角速度：前 36% 走完 0→~90°（快），剩下 64% 慢慢贴平 */
+  function flapEase(x){ return x < 0.22 ? 0.5*easeOut(x/0.22) : 0.5 + 0.5*easeInOut((x-0.22)/0.78); }
+
+  /* ── 竖版：手风琴（Z 折）四折 ──
+     一张纸条四折，折痕在 130 / 260 / 390。整叠压在第三折上，所以把第三折钉死：
+       · seg2、seg1（上面两折）绕自己的下边折痕往上展，一路展到 130 / 0；
+       · seg4（最下一折）绕自己的上边折痕往下展，一路落到 520；
+       · 第三折 seg3 一个像素都不动 —— 它是风箱的中间那道棱，拉纸的人捏的是最上层，
+         力从上面传下来，中间那格是支点，支点不动，纸才拉得开。
+     三段角度同号（seg4 因为铰链在另一边，符号相反，但世界里的转向是同一个）：
+     手风琴撕开是一路同一个方向绕过去的。符号一正一反，中间那一段就会在某一帧
+     往回摆 —— 那就是"往上拉的时候中间有一格往下走"的由来，也是上一版最难受的地方。 */
+  function renderV(v){
+    /* 三段同时动，但起步略有先后：上面那折和最下面那折一起被拉开，
+       中间那道折（seg2）慢半拍跟上 —— 就像真把纸拎起来，力是一层层传下去的。
+       用 easeInOut 而不是"快速穿过 90°"的那条：纸立起来那一刻本来就要停一下，
+       太快会闪成一条线。 */
+    /* 手风琴的折痕是硬折：四段之间是同一个相对张角，纸带才一直是连着的一条。
+       以前让每段各走各的时间轴（0-0.56 / 0.18-0.80 / 0.04-0.62），
+       结果某一帧封面已经摊平、第二折还竖着 84° —— 纸带在中间被撕开一块，
+       看着就是"一块板横在中间"。同步之后不存在这种帧。 */
+    /* 第二折用 easeOut：开头就把那一片快速带过 90°，剩下大半程只是贴平。
+       用 easeInOut 的话，它会在接近垂直的姿态上停很久 —— 从正面看就是一条横着的板，
+       那正是"中间怎么有一块板挡着"的来源。 */
+    var r2 = easeOut(seg01(v,0.02,0.56));    /* 第二折翻平：封面是被它"抬"上去的 */
+    var r1 = r2;
+    var r4 = easeInOut(seg01(v,0.20,0.92));  /* 最下一折同时往下摊 */
+
+    var a2 = -VF*(1-r2);
+    var a4 = -VF*(1-r4);   /* 最下一折朝纸背那侧翻下去 —— 朝前翻会扫过上面两层，看着像穿模 */
+    /* 封面不翻面：它是被捏着的那一张，从头到尾正面朝上，只在抬起时轻翘一点。
+       它的位置不自己算，全部交给第二折的折痕（hy1）—— 折痕到哪，它就贴到哪，
+       所以中间任何一帧纸带都是连着的，不会出现"上面到顶了、中间空一块"。
+       真让它跟着翻满 360°，中途会整片露出纸背，贺卡看着像翻过去了。 */
+    var a1 = 2.4*Math.sin(Math.PI*r2);
+
+    /* seg2 一转，它远端那条折痕（世界 y=130 那条）就跟着跑到 260 + 130·cos / 偏出 z。
+       DOM 平铺之后就没人替 seg1 兜这段位移了，自己算：
+       折痕给到哪里，第一折就从哪里接着往上翻。 */
+    var t2 = a2*Math.PI/180;
+    var hy1 = 260 - 130*Math.cos(t2);      /* 折痕落到哪一行 */
+    var hz1 = -130*Math.sin(t2);           /* 折痕被带出来多少 z */
+
+    /* 层间只垫法向（z）和横向（x），一律不做纵向偏移 ——
+       纵向一错位，展开时就会读成"整叠往下掉"。 */
+    var z1 = 16.0*(1-r2) + 0.03;   /* 层间要用肉眼能分辨的 z 差，3D 排序才稳；摊平后同时归零 */
+    var z2 =  6.0*(1-r2) + 0.05;
+    var z4 = -8.0*(1-r4) - 0.05;   /* 它本来是这一叠的最底，垫在 seg3 背面，翻下来才不会穿过别人 */
+    var x1 =  7.0*(1-r1);
+    var x2 = -6.0*(1-r2);
+    var x4 =  4.0*(1-r4);
+
+    /* 第三折是"基准"，不是死钉在画布上的图：整叠被捏着一拉，它会跟着轻轻起伏，
+       然后把力分给上下两片 —— 基准的意思是以它为准来算别人，不是它不能动。
+       曲线用 sin²(πv)：v=0 与 v=1 处斜率都是 0，所以折起态、展开态都彻底静止，
+       不会出现"拉完还在往下沉"；中间段一路缓缓抬到 3.6px 再放回去，幅度肉眼刚好。
+       只有纵向：横向一动就是整叠横移，z 一动折痕会裂缝。 */
+    var breath = Math.pow(Math.sin(Math.PI*clamp(v,0,1)), 2);
+    var dyb = -3.6*breath;
+    var seg1 = document.getElementById('seg1');
+    var seg2 = document.getElementById('seg2');
+    var seg3 = document.getElementById('seg3');
+    var seg4 = document.getElementById('seg4');
+
+    /* 子折的纵向不要再加 dyb：seg1/seg2/seg4 都挂在 seg3 里，seg3 的 dyb 已经带着
+       它们一起呼吸。自己再加一遍就等于叠了两次，折痕那条边会比锚定那折高出一截，
+       折叠中段就露出一条 3px 的白缝（用户 2026-12-13 截图指出「中间有一帧是断开的」）。
+       去掉重复项后，折痕永远是同一条线。 */
+    seg1.style.transform = 'translate3d(' + x1.toFixed(2) + 'px,' + (hy1-130).toFixed(2) + 'px,' + (hz1+z1).toFixed(2) + 'px) rotateX(' + a1.toFixed(2) + 'deg)';
+    seg2.style.transform = 'translate3d(' + x2.toFixed(2) + 'px,0px,' + z2.toFixed(2) + 'px) rotateX(' + a2.toFixed(2) + 'deg)';
+    seg4.style.transform = 'translate3d(' + x4.toFixed(2) + 'px,0px,' + z4.toFixed(2) + 'px) rotateX(' + a4.toFixed(2) + 'deg)';
+    seg3.style.transform = 'translate3d(0,' + dyb.toFixed(2) + 'px,0)';
+
+    seg1.style.setProperty('--sh', shadeV(a1));
+    seg2.style.setProperty('--sh', shadeV(a2));
+    seg4.style.setProperty('--sh', shadeV(a4));
+    seg1.style.setProperty('--sf', (1-r1).toFixed(3));
+    seg2.style.setProperty('--sf', (1-r2).toFixed(3));
+    seg4.style.setProperty('--sf', (1-r4).toFixed(3));
+
+    /* 整张纸的底光：摊得越开越淡，位置固定，不跟着动 */
+    floorV.style.transform = 'translateX(-50%) scaleX(' + (0.60 + 0.40*(r1+r2+r4)/3).toFixed(3) + ')';
+    floorV.style.opacity = (0.5 + 0.5*(r1+r2+r4)/3).toFixed(3);
+
+    /* 整张纸的内框 + 折痕：都到位才淡入，早了会看见它凭空浮在折页上 */
+    var flatV = Math.min(r1, r2, r4);
+    sheetV.style.opacity = seg01(flatV,0.90,1).toFixed(3);
+    seg3.style.setProperty('--sf', (1 - seg01(flatV,0.90,1)).toFixed(3));
+
+    /* 提示钉在整叠上方（叠顶 y=260），不随动画动 */
+    hintV.style.top = '212px';
+    hintV.style.opacity = String(clamp(1-v/0.10,0,1));
+    hintV.style.visibility = v>0.11 ? 'hidden' : 'visible';
+  }
+
+  /* ── 横版：左右三折，同一套折理 ──
+     右边那块先往左折、落在中间那段上（贴得近）；左边那块再往右折、压在它外面。
+     折好时最上面是左边那块，所以展开先掀它，右边那块随后往右落。 */
+  var H_TILT = 0.50 * Math.PI/180;
+  var H_AX1 = 'rotate3d(' + Math.sin(H_TILT).toFixed(5) + ',' + Math.cos(H_TILT).toFixed(5) + ',0,';
+  var H_AX2 = 'rotate3d(' + Math.sin(-H_TILT*0.7).toFixed(5) + ',' + Math.cos(H_TILT*0.7).toFixed(5) + ',0,';
+
+  function renderH(v){
+    var liftUp = easeOut(seg01(v,0,0.14));
+    var land   = easeInOut(seg01(v,0.50,1));
+    var lift   = liftUp*(1-land);
+
+    var aT = Math.pow(seg01(v,0.00,0.56), 0.78);   /* 最外那片，先掀 */
+    var cRaw = seg01(v,0.24,0.88);
+    var cT = cRaw < 0.30 ? 0.5*easeOut(cRaw/0.30) : 0.5 + 0.5*easeOut((cRaw-0.30)/0.70);   /* 压在它下面，后落 */
+
+    var aRot =  180*(1-aT);
+    var cRot = -180*(1-cT);
+
+    var aZ = 3.2*(1-aT) + 0.12*aT;
+    var cZ = 1.6*(1-cT) + 0.10*cT;
+
+    var segA = document.getElementById('segA');
+    var segC = document.getElementById('segC');
+
+    segA.style.transform =
+      'translateZ(' + aZ.toFixed(2) + 'px) ' + H_AX1 + aRot.toFixed(2) + 'deg)';
+    segC.style.transform =
+      'translateZ(' + cZ.toFixed(2) + 'px) ' + H_AX2 + cRot.toFixed(2) + 'deg)';
+
+    segA.style.setProperty('--sh', shade(aRot));
+    segC.style.setProperty('--sh', shade(cRot));
+
+    var flatH0 = Math.min(cT, aT);
+    segA.style.setProperty('--sf', (1-aT).toFixed(3));
+    segC.style.setProperty('--sf', (1-cT).toFixed(3));
+    document.getElementById('segB').style.setProperty('--sf', (1-flatH0).toFixed(3));
+
+    rimH.style.transform =
+      'translate3d(0,' + (-24*lift).toFixed(2) + 'px,' + (36*lift).toFixed(2) + 'px) ' +
+      'rotateX(' + (-9*lift).toFixed(2) + 'deg) scale(' + (1-0.045*lift).toFixed(4) + ')';
+
+    var openH = 0.5*cT + 0.5*aT;
+    floorH.style.transform = 'translateX(-50%) scaleX(' + (1+2*openH).toFixed(3) + ')';
+    floorH.style.opacity = (1 - 0.3*lift).toFixed(3);
+
+    sheetH.style.opacity = seg01(flatH0,0.92,1).toFixed(3);
+
+    hintH.style.top = '-66px';
+    hintH.style.opacity = String(clamp(1-v/0.16,0,1));
+    hintH.style.visibility = v>0.18 ? 'hidden' : 'visible';
+  }
+
+  function render(v){
+    p = v;
+    if (mode === 'v') { renderV(v); } else { renderH(v); }
+  }
+
+  function animateTo(target, dur){
+    if (raf) { cancelAnimationFrame(raf); raf = null; }
+    var from = p;
+    if (Math.abs(target-from) < 0.001) { render(target); return; }
+    var t0 = performance.now();
+    /* 竖版四折：拉开 0.86s、收起 0.56s（实测 0.78s / 0.50s，easePull 末尾收得快）。
+       横版沿用原来的 1.5s / 0.95s 与 easeInOut，一个字都不动。 */
+    var d = dur || (mode === 'v' ? (target > from ? 860 : 560) : (target > from ? 1500 : 950));
+    animating = true;
+    function step(now){
+      var t = clamp((now-t0)/d, 0, 1);
+      var e = mode === 'v' ? easePull(t) : easeInOut(t);
+      render(from + (target-from)*e);
+      if (t < 1) { raf = requestAnimationFrame(step); }
+      else { raf = null; animating = false; render(target); }
+    }
+    raf = requestAnimationFrame(step);
+  }
+
+  /* ── 捏住往上拽 ── */
+  var drag = null;
+  function bindStage(el){
+    el.addEventListener('pointerdown', function(e){
+      if (animating) { if (raf) { cancelAnimationFrame(raf); raf = null; } animating = false; }
+      drag = { y: e.clientY, p0: p, moved: 0 };
+      document.body.classList.add('grabbing');
+      if (el.setPointerCapture) { try { el.setPointerCapture(e.pointerId); } catch(err){} }
+    });
+  }
+  bindStage(stageV);
+  bindStage(stageH);
+
+  window.addEventListener('pointermove', function(e){
+    if (!drag) return;
+    var dy = drag.y - e.clientY;
+    drag.moved = Math.max(drag.moved, Math.abs(dy));
+    render(clamp(drag.p0 + dy/190, 0, 1));
+  });
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  function endDrag(){
+    if (!drag) return;
+    var moved = drag.moved, cur = p;
+    drag = null;
+    document.body.classList.remove('grabbing');
+    if (moved < 5) { animateTo(cur > 0.5 ? 0 : 1); return; }
+    animateTo(cur > 0.34 ? 1 : 0);
+  }
+
+  /* ── 模式切换 ── */
+  var btnV = document.getElementById('btnModeV');
+  var btnH = document.getElementById('btnModeH');
+
+  function setMode(m){
+    mode = m;
+    /* 只切模式类：整串覆盖会把 bare / gen-open / grabbing 一起抹掉 */
+    document.body.classList.remove('mode-v', 'mode-h');
+    document.body.classList.add('mode-' + m);
+    btnV.classList.toggle('on', m === 'v');
+    btnH.classList.toggle('on', m === 'h');
+    fit();
+    render(p);
+  }
+  btnV.addEventListener('click', function(){ setMode('v'); });
+  btnH.addEventListener('click', function(){ setMode('h'); });
+
+  document.getElementById('btnFold').addEventListener('click', function(){ animateTo(0); });
+  document.getElementById('btnOpen').addEventListener('click', function(){ animateTo(1); });
+  document.getElementById('btnReplay').addEventListener('click', function(){
+    animateTo(0, 700);
+    setTimeout(function(){ animateTo(1, mode === 'v' ? 1000 : 1600); }, 840);
+  });
+
+  /* ── 只盯一折：把那一折平移到视口正中 ── */
+  var FOCUS = (location.search.match(/[?&]focus=([cfps])/) || [])[1] || null;
+  function applyFocus(k){
+    if (!FOCUS) return;
+    var seg = document.getElementById('seg' + ({ c:1, f:2, p:3, s:4 })[FOCUS]);
+    if (!seg) return;
+    var zb = zoom.getBoundingClientRect(), sb = seg.getBoundingClientRect();
+    if (!zb.height || !sb.height) return;
+    var dy = (zb.top + zb.height / 2) - (sb.top + sb.height / 2);
+    zoom.style.transform = 'scale(' + k.toFixed(3) + ') translateY(' + (dy / k).toFixed(2) + 'px)';
+  }
+
+  /* ── 自适应：按当前模式的纸幅算缩放，绝不溢出屏幕 ── */
+  function fit(){
+    var wrap = document.querySelector('.stage-wrap');
+    /* ?focus=c|f|p|s：总览页里只把那一折撑满视口，按一折的高度算缩放 */
+    var dims = mode === 'v' ? (FOCUS ? [354, 130] : [354, 520]) : [900, 420];
+    var w = wrap.clientWidth - 32;
+    var h = wrap.clientHeight - 24;
+    /* 留 6% 余量：纸片翻起来会靠近镜头被透视放大，卡着 1.0 会撑出屏幕 */
+    /* ?k=1：总览页要 1:1 原尺寸，自己用 CSS 裁切，别让 fit 再缩放 */
+    var KFIX = parseFloat((location.search.match(/[?&]k=([\d.]+)/) || [])[1] || 0);
+    var k = KFIX || Math.min(w/dims[0], h/dims[1], 0.94);
+    k = Math.max(k, 0.2);
+    zoom.style.transform = 'scale(' + k.toFixed(3) + ')';
+    applyFocus(k);
+    tipEl.classList.toggle('show', mode === 'h' && k < 0.55);
+  }
+  /* 宽窄屏自动切换落点：≥900 走横版长信，否则竖版四折（不用手选） */
+  function autoMode(){
+    var m = (window.innerWidth >= 900) ? 'h' : 'v';
+    if (m !== mode) setMode(m);
+  }
+  window.addEventListener('resize', function(){ autoMode(); fit(); });
+  window.addEventListener('load', fit);
+  window.addEventListener('orientationchange', function(){ setTimeout(fit, 240); });
+
+  /* ?bare：只留纸本身（总览页嵌入用 / 聊天里全屏打开），标题、按钮、面板一律不显示
+     ?auto：bare 也自动展开（总览页不用，聊天点开贺卡时用）
+     ?live：bare 下仍允许拖拽/点击（默认 bare 只展示，不抢事件）
+     ?trans：透明底（浮在别的页面上） */
+  var QS = location.search;
+  var BARE = QS.indexOf('bare') >= 0;
+  var AUTO = QS.indexOf('auto') >= 0;
+  if (BARE) document.body.classList.add('bare');
+  if (QS.indexOf('live') >= 0) document.body.classList.add('live');
+  if (QS.indexOf('trans') >= 0) document.body.classList.add('trans');
+
+  setMode(mode);
+  fit();
+  render(BARE && !AUTO ? 1 : 0);
+  requestAnimationFrame(fit);
+
+  if (BARE) { setTimeout(fit, 120); }
+  if ((!BARE || AUTO) && QS.indexOf('noauto') < 0) {
+    setTimeout(function(){ animateTo(1, mode === 'v' ? 1000 : 1600); }, BARE ? 380 : 520);
+  }
+
+  window.__unfold = { render: render, animateTo: animateTo, fit: fit, setMode: setMode, get p(){ return p; }, setLay: setLay, get lay(){ return lay; }, get seed(){ return seed; } };
+
+  /* embed：点纸外的空处 → 通知外层弹层关掉（纸面上的点击/拖拽不关） */
+  if (location.search.indexOf('embed') >= 0) {
+    document.addEventListener('click', function(ev){
+      var t = ev.target;
+      if (!t || !t.closest) return;
+      if (!t.closest('.stage')) {
+        try { if (parent !== window) parent.postMessage({ type: 'ag-close' }, '*'); } catch (e) {}
+      }
+    });
+  }
+})();
+</script>
+</body>
+</html>

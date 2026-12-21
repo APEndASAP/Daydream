@@ -38,6 +38,10 @@ let chatSettings = {
   callAutoHangup: true,          // 20261105：角色随机挂断通话开关（原写死；默认开）
   callHangupMin: 20,             // 20261105：随机挂断间隔下限（分钟；原写死 27~33）
   callHangupMax: 40,             // 20261105：随机挂断间隔上限（分钟）
+  callTriggerMode: 'interval',   // 20261204：来电触发方式 —— 'interval' 随机固定间隔 / 'chance' 概率触发。两者互斥
+  callChance: 1,                 // 20261204：概率模式下，每次心跳（15 秒）的来电概率（百分比，1 = 1%）
+  callHangupMode: 'interval',    // 20261204：随机挂断触发方式 —— 'interval' 随机固定区间 / 'chance' 概率触发。两者互斥
+  callHangupChance: 20,          // 20261204：概率模式下，每次检查（8 分钟）的挂断概率（百分比）
   randomPacket: false,           // 20260929ba 访客随机发红包：独立固定随机间隔模式（与查岗/通话同款）
   overclockProactive: true,      // 超频独立随机触发总开关（默认开启）
   overclockIntervalMin: 20,       // 超频随机触发最小间隔（分钟）
@@ -54,6 +58,8 @@ let chatSettings = {
      与戳一戳一样支持角色级覆盖：未设置就继承全局。 */
   eventYinyuan: true,
   eventGaze: true,
+  /* 20261221：目光触发时是否把 App 从任意软件拉回前台（每次触发只拉一次；默认开，可关）。 */
+  eventGazePullBack: true,
   lettersEnabled: true,          // 访客随机来信总开关（书信 13）
   lettersDailyLimit: 2,          // 访客随机来信每日上限（0~5，书信 13）
   skipOverclockAnim: false,      // 超频：跳过裂隙动画（20260929ao；低端机/卡顿时建议开启）
@@ -1309,41 +1315,44 @@ async function _sendApplePieTo(charId, note, pie, card) {
       document.body.dataset.view === 'chat';
   } catch (e) { onThisChat = false; }
   if (onThisChat) { try { appendMessage(mine); } catch (e) {} }
+  /* 20261206（玩家要求：AI 要真的看到、并且记住玩家送的派和寄语）：
+     落库成功就把这只派写进**这位角色自己的**记忆宫殿（pal_pie_ 前缀，一张卡只记一条）。
+     元旦送苹果时正是靠这个前缀判断「这位角色平安夜收到过派」。 */
+  try { await _pieMemo(charId, mine); } catch (e) {}
+  /* 另记一个 kv 标记：记忆宫殿的条目玩家可以自己删掉/整理走，
+     而「平安夜收到过派」这件事要留到元旦才能用。kv 标记不随记忆清理消失。 */
+  try { await setSetting('hasPie_' + charId, now); } catch (e) {}
   // 隔一会儿再回，像真的在读那句话
   setTimeout(async () => {
-    /* 20261116（玩家定案）：TA 的回复不是一条字卡，而是**按「多字卡组合回复」的方式**
-       从回复字卡里随机抽 2~3 条不重复的拼成一句（顺序就是抽到的顺序，用「，」连接）。
-       抽不到（字卡库空 / 全被禁词与角色禁用分组滤掉）才给一句最短的承接，
-       绝不退回按火候写好的那套预设 —— 那套已经不再调用。 */
+    /* 20261206（玩家定案）：
+       · AI 模式 → 由 AI 真的看派、读寄语之后回话（正文里必须体现它看过）；
+       · 字卡模式 → 走 _pieReplyLine 的那套**按这一炉状态分档**的反应池
+         （烤正好的、糊了的、糖多的、没洗净的各有各的回应），
+         这样「随机那边的角色」也算真的看到了派的样子。
+       20261116 那条「不再用预设台词」的定案，只针对当时按火候写死的整段回话；
+       现在这套是按状态分档的反应池，不是同一件事。 */
     let reply = '';
-    try {
-      const c = (typeof characters !== 'undefined' ? characters : []).find(x => x.id === charId);
-      if (typeof drawReply === 'function' && typeof cards !== 'undefined' && cards) {
-        const ban = (c && typeof getCharBanWords === 'function') ? getCharBanWords(c) : [];
-        const rel = c ? (c.relation || null) : null;
-        const bannedGrp = c ? (c.bannedGroups || []) : [];
-        const want = 2 + Math.floor(Math.random() * 2);   // 2~3 条，与多字卡组合一致
-        const used = new Set();
-        const picked = [];
-        for (let i = 0; i < want; i++) {
-          let t = '';
-          let guard = 0;
-          /* drawReply 每次独立抽，可能抽到重复的，抽空了还可能返回占位句：
-             多给几次机会，重复 / 占位 / 状态语（「稍等」这类）一律丢弃重抽。 */
-          while (guard < 12) {
-            t = String(drawReply(cards, ban, rel, bannedGrp) || '').trim();
-            if (t && !used.has(t) && !/^……（我一时不知道说什么）$/.test(t) &&
-                !(typeof _svNoteBadCard === 'function' && _svNoteBadCard(t))) break;
-            t = '';
-            guard++;
-          }
-          if (!t) continue;
-          used.add(t);
-          picked.push(t);
-        }
-        reply = picked.join('，');
-      }
-    } catch (e) { reply = ''; }
+    const c = (typeof characters !== 'undefined' ? characters : []).find(x => x.id === charId);
+    let aiOn = false;
+    try { aiOn = await isCharAIMode(charId); } catch (e) { aiOn = false; }
+    if (aiOn && c) {
+      try {
+        const note = String((mine.content && mine.content.note) || '').trim();
+        const instr = '玩家在平安夜亲手烤了一个苹果派，端到你面前（派的照片在这条消息的附图里）。'
+          + '这一炉的样子：' + _pieStateText(mine.content || {}) + '。'
+          + '玩家写给你的话是：「' + (note || '（没写寄语）') + '」。'
+          + '现在用你的身份回应 1~2 句：要让人听得出你看过这只派、也读过那句话；'
+          + '可以嫌它糊、可以挑火候、可以只应那句话本身。别复述原文，别解释自己，别说「AI」。';
+        reply = await _withStepTimeout(
+          /* 不传 actKind：这不是「自己主动发起的互动」，传了会多出一段
+             「这段话就是你自己要发起的互动」的措辞，跟「回应玩家的派」语义相冲。 */
+          aiSoftReply(c, instr, () => ''), 20000, 'pie_ai'
+        ) || '';
+      } catch (e) { reply = ''; }
+    }
+    if (!reply) {
+      try { reply = _pieReplyLine(mine.content || {}); } catch (e) { reply = ''; }
+    }
     reply = String(reply || '').trim();
     if (!reply) reply = '……嗯。';
     const m2 = { id: uid('msg'), charId, from: 'them', type: 'pieReply', time: Date.now(), content: { text: reply } };
@@ -2254,6 +2263,11 @@ function showEditProfileModal() {
       <label>个性签名</label>
       <input class="input" id="editp-sign" value="${escapeHtml(playerProfile.sign)}" placeholder="写一句你的签名">
     </div>
+    <div class="field">
+      <label>关系星图 · 世界观描述字数上限</label>
+      <input class="input" id="editp-desclimit" type="number" min="100" max="2000" step="50" value="${(() => { let v = parseInt(localStorage.getItem('bm_relmap_desc_limit') || '700', 10); if (!isFinite(v)) v = 700; return Math.max(100, Math.min(2000, v)); })()}">
+      <div style="font-size:11px;color:var(--text-tertiary);margin-top:6px;line-height:1.6;">星图里每个世界观的简介最多能写多少字（默认 700，100~2000）；角色与阵营描述固定最多 300 字</div>
+    </div>
     <button class="btn primary block" id="editp-save">保存</button>
   `);
   $('#editp-close').onclick = closeModal;
@@ -2271,6 +2285,16 @@ function showEditProfileModal() {
     playerProfile.name = $('#editp-name').value.trim() || '白日梦主人';
     playerProfile.status = $('#editp-status').value.trim() || '入梦中';
     playerProfile.sign = $('#editp-sign').value.trim() || '做个好梦';
+    /* 20261215：星图描述字数上限（localStorage，与 network/index.html 同源共用） */
+    try {
+      const dlEl = $('#editp-desclimit');
+      if (dlEl) {
+        let dl = parseInt(dlEl.value, 10);
+        if (!isFinite(dl) || dl < 100) dl = 700;
+        dl = Math.max(100, Math.min(2000, dl));
+        localStorage.setItem('bm_relmap_desc_limit', String(dl));
+      }
+    } catch (e) {}
     await savePlayerProfile();
     closeModal();
   };
@@ -2439,6 +2463,7 @@ async function renderChatList() {
       else if (lastMsg.type === 'letter') brief = lastMsg.from === 'me' ? '[寄出的书信]' : '[书信]';
       else if (lastMsg.type === 'pieCard') brief = speakerName + '：[苹果派]';
       else if (lastMsg.type === 'pieReply') brief = speakerName + '：[苹果派的回话]';
+      else if (lastMsg.type === 'appleGift') brief = speakerName + '：[元旦苹果]';
       else if (lastMsg.type === 'selfAdjust') brief = (lastMsg.content && lastMsg.content.done) ? '[改好了] 数值修改' : '[数值修改申请]';
       else if (lastMsg.type === 'cardDelete') {
         /* 20261122：区分「移进禁词」和「从禁词里放出来」两种清单卡 */
@@ -2447,7 +2472,9 @@ async function renderChatList() {
           ? ('[放出禁词] ' + ((lastMsg.content && lastMsg.content.n) || 0) + ' 张又能抽到了')
           : ('[移进禁词] ' + ((lastMsg.content && lastMsg.content.n) || 0) + ' 张，7 天内可撤销');
       }
-      else if (lastMsg.type === 'call') brief = (lastMsg.content && lastMsg.content.group) ? `[群${lastMsg.content.kind === 'video' ? '视频' : '语音'}通话]` : '[通话]';
+      else if (lastMsg.type === 'call') brief = (lastMsg.content && lastMsg.content.group)
+        ? `[群${lastMsg.content.kind === 'video' ? '视频' : '语音'}通话]`
+        : ((lastMsg.content && lastMsg.content.missed) ? '[未接来电]' : '[通话]');
       else if (typeof lastMsg.content === 'string') brief = speakerName + '：' + lastMsg.content;
       else brief = speakerName + '：[卡片消息]';
     }
@@ -2499,7 +2526,9 @@ async function renderChatList() {
       if (lastMsg.recalled) brief = '对方撤回了一条消息';
       else if (lastMsg.type === 'emoji') brief = '[表情]';
       else if (lastMsg.type === 'image') brief = '[图片]';
-      else if (lastMsg.type === 'call') brief = lastMsg.content.kind === 'video' ? '[视频通话]' : '[语音通话]';
+      else if (lastMsg.type === 'call') brief = (lastMsg.content && lastMsg.content.missed)
+        ? (lastMsg.content.kind === 'video' ? '[视频通话 · 未接听]' : '[语音通话 · 未接听]')
+        : (lastMsg.content.kind === 'video' ? '[视频通话]' : '[语音通话]');
       else if (lastMsg.type === 'checkin') brief = '[突击查岗]';
       else if (lastMsg.type === 'transfer') brief = '[转账]';
       else if (lastMsg.type === 'coin') brief = '[决策币]';
@@ -2507,6 +2536,7 @@ async function renderChatList() {
       else if (lastMsg.type === 'letter') brief = lastMsg.from === 'me' ? '[寄出的书信]' : '[收到的书信]';
       else if (lastMsg.type === 'pieCard') brief = lastMsg.from === 'me' ? '[送出的苹果派]' : '[苹果派]';
       else if (lastMsg.type === 'pieReply') brief = '[苹果派的回话]';
+      else if (lastMsg.type === 'appleGift') brief = lastMsg.from === 'me' ? '[送出的苹果]' : '[元旦苹果]';
       else if (lastMsg.type === 'share') brief = '[朋友圈分享]';
       else if (lastMsg.type === 'music') brief = '[一起听歌]';
       else if (lastMsg.type === 'seasonlove') brief = '[四季邀请]';
@@ -3351,7 +3381,8 @@ async function generateGroupReplyText(g, member, opts = {}) {
     const cfg = await loadAIConfig();
     const ctx = await buildCharAIContext(member.id, []);
     // 20261001ci：收集最近群消息里的图片/表情包 → vision 附加（模型不支持时去图重试）
-    const gImgs = await collectMsgImageDataUrls(recent, 3);
+    // 20261205：群聊按整段近期消息取全部图，并标出「谁发的」（自己 / 玩家 / 别的成员）
+    const gImgs = await collectMsgImageDataUrls(recent, 0, { selfId: member.id, nameOf: (id) => groupMemberName(g, id) });
     const gSys = (extraVision) => `你是角色扮演 AI，扮演群聊「${g.name}」里的成员「${groupMemberName(g, member.id)}」（本名 ${member.name}）。群成员：${(g.memberIds || []).map(id => groupMemberName(g, id)).join('、')}，以及玩家（${playerProfile.name || '我'}）。\n群聊是大家一起聊天的场合，成员之间也会互相聊天、互相 @ 对方、抬杠调侃，不是每句话都围着玩家转。\n最近群聊记录：\n${lines}\n${stance}${extraVision}\n要求：1~2 句，口语化，不要复述记录，不要跳出角色，不要提“AI”“模型”，除要求外不要出现「@」。\n隐藏指令：这段对话里有值得你永久记住的事时，另起一行输出 [[MEMO:一句话记忆]]（最多一条，宁缺毋滥）。\n\n${ctx}`;
     const gUser = (withImgs) => withImgs
       ? { role: 'user', content: [{ type: 'text', text: '请发出群里的下一条消息。最近记录里的图片/表情包已按时间顺序附在下面。' }, ...gImgs.map(im => ({ type: 'image_url', image_url: { url: im.dataUrl } }))] }
@@ -4162,6 +4193,7 @@ async function renderMessages(charId, preMsgs) {
     try { appendMessage(msgs[i], false, _frag); } catch (err) { console.warn('[renderMessages] 跳过异常消息', msgs[i] && msgs[i].id, err); }
   }
   scroll.appendChild(_frag);
+  bmFitPendingBubbles(scroll);   // 20261204：整批挂载后立刻补量气泡宽度（挂载同一帧，不会闪）
   _chatWin.suspend = false;
   scrollToBottom();
   /* 20261122：重建聊天页（撤回消息、切页回来都会走这里）时，如果这轮回复还在路上，
@@ -4669,6 +4701,16 @@ function msgBodyHtml(m, oneLine = false) {
         <div class="pie-reply-text">${escapeHtml(txt)}</div>
       </div>`;
     }
+    /* 20261206：元旦苹果卡 —— 角色在 1 月 1 日送给玩家的那颗苹果。
+       果子是纯 SVG（BM_APPLES.makeApple），卡片里直接内联，不引任何图片文件；
+       属性 / 脾性 / 角色写的那句话都摆出来，玩家一眼能看出「这是哪一颗、为什么是它」。 */
+    case 'appleGift': {
+      /* 20261206h：卡片统一由 apple-gift.js 的 _agCardHtml 出图 —— 聊天 / 全屏送达 / 记忆宫殿
+         三处同一张卡；聊天里点这张卡会放大成整张（全局委托绑在 apple-gift.js）。 */
+      const _agContent = m.content || {};
+      return `${quoteHtml(m.quote)}${_agCardHtml(_agContent, 'chat', { msgId: m.id, charId: m.charId })}`;
+    }
+
     case 'coin':
       return `${quoteHtml(m.quote)}<div class="msg-card"><span class="msg-card-tag"><i data-icon="coin" data-size="16"></i> 决策币</span><div>${escapeHtml(m.content.question)}</div><div style="margin-top:6px;font-size:20px;font-weight:700;color:var(--purple-soft);">${escapeHtml(m.content.result)}</div></div>`;
     /* 20261114：角色自调数值的申请卡 / 完成卡 —— 作为一条真实消息待在聊天流里，
@@ -5384,6 +5426,8 @@ function appendMessage(m, scroll = true, container = null) {
     row.innerHTML = `${avatarHtml(c && c.avatar, c && c.name, 'them')}<div class="msg-body">${body}<div class="msg-time">${msgTimeLabel(m.time)}</div></div>${checkHtml}`;
   }
   mount.appendChild(row);
+  /* 20261204：插入同一帧里就把气泡宽度量准（否则会先画出满宽再缩回，见 bmFitBubbleOfRow 注释） */
+  bmFitBubbleOfRow(row);
   bmMsgInMark(row, m, scroll, container);
   /* 20261114：角色自调数值的申请卡 / 完成卡 —— 点开才进同意窗 / 清单。
      卡片的观感由 self-adjust.js 注入的样式控制，这里只负责把点击转过去。 */
@@ -7872,7 +7916,9 @@ const PROACTIVE_NEXT_KEY = 'proactiveNextAt';
 let _proactiveNextLoaded = false;   // 是否已从 kv 恢复过（一次性懒加载哨兵）
 let _proactiveNextPromise = null;   // 懒加载互斥锁：并发只读一次 kv
 function _proactiveNextSave() {
-  try { setSetting(PROACTIVE_NEXT_KEY, _proactiveRandUntil).catch(() => {}); } catch (e) {}
+  // 20261205：返回 promise —— 关键路径（发完一条后推进下一次）要能 await，
+  // 原来是 fire-and-forget，进程在写入前被杀就丢调度，重开重新播种（观感=一直不发）。
+  try { return setSetting(PROACTIVE_NEXT_KEY, _proactiveRandUntil); } catch (e) { return Promise.resolve(); }
 }
 function _proactiveNextLoad() {
   if (_proactiveNextPromise) return _proactiveNextPromise;
@@ -7900,7 +7946,7 @@ const PROACTIVE_FIXED_KEY = 'proactiveFixedLast';
 let _proactiveFixedLoaded = false;
 let _proactiveFixedPromise = null;
 function _proactiveFixedSave() {
-  try { setSetting(PROACTIVE_FIXED_KEY, _lastProactive).catch(() => {}); } catch (e) {}
+  try { return setSetting(PROACTIVE_FIXED_KEY, _lastProactive); } catch (e) { return Promise.resolve(); }
 }
 function _proactiveFixedLoad() {
   if (_proactiveFixedPromise) return _proactiveFixedPromise;
@@ -7961,6 +8007,56 @@ let _callCount = {};     // 随机通话：按角色+日期记录当天来电次
 let _packetUntil = {};   // 20260929ba 随机红包：按角色记录「下次发红包时间点」
 let _emojiUntil = {};    // 20261005dy 表情包主动发：按角色记录「下次发表情包时间点」（随机区间，比主动消息更长）
 let _multiCardUntil = {}; // 20261031：多字卡组合回复——按角色记录「下次触发时间点」（独立随机固定间隔，与打字卡/主动消息无关）
+/* 20261216：多字卡组合「按正常消息通知」修复：
+   - 下次触发时刻持久化到 kv（旧版只在内存，重启/杀进程就重新播种，原生闹钟到点也只能弹通用引导通知）；
+   - 排原生后台任务（kind=multiCard）：到点 WebView 活着 → emitDue 立刻发组合字卡并走正常消息通知；
+     进程被杀 → 原生引导通知兜底，回前台 recoverDue 由 _bmProcessTask 补发；
+   - 不再借用主动消息的 msg 闹钟 key，避免互相覆盖。 */
+let __multiCardLoaded = false, __multiCardLoadP = null;
+const _multiCardArmed = {};
+function _multiCardIvMs(s) {
+  const lo = Math.max(1, Math.min(720, parseInt(s.multiCardIntervalMin, 10) || 40));
+  const hi = Math.max(1, Math.min(720, parseInt(s.multiCardIntervalMax, 10) || 240));
+  const a = Math.min(lo, hi), b = Math.max(lo, hi);
+  return (a + Math.floor(Math.random() * (b - a + 1))) * 60000;
+}
+function _multiCardTaskId(cid, due) { return 'multiCard|' + cid + '|' + due; }
+async function _multiCardNextLoad() {
+  if (__multiCardLoaded) return;
+  if (!__multiCardLoadP) __multiCardLoadP = (async () => {
+    try {
+      const m = (await getSetting('bmMultiCardUntil', {})) || {};
+      for (const k in m) {
+        const v = +m[k];
+        if (v > 0 && (!_multiCardUntil[k] || _multiCardUntil[k] < v)) _multiCardUntil[k] = v;
+      }
+    } catch (e) {}
+    __multiCardLoaded = true; __multiCardLoadP = null;
+  })();
+  await __multiCardLoadP;
+}
+async function _multiCardNextSave() {
+  try {
+    const m = {};
+    for (const k in _multiCardUntil) { const v = +_multiCardUntil[k]; if (v > 0) m[k] = v; }
+    await setSetting('bmMultiCardUntil', m);
+  } catch (e) {}
+}
+async function _multiCardArm(c, due) {
+  try {
+    if (!(due > Date.now() + 3000)) return;
+    if (_multiCardArmed[c.id] === due) return;
+    _multiCardArmed[c.id] = due;
+    if (bmBackgroundNative()) await bmBackgroundSchedule(_multiCardTaskId(c.id, due), c.id, due, c.name || '访客', 'multiCard');
+  } catch (e) {}
+}
+async function _multiCardScheduleNext(c, s, now) {
+  const due = Math.round(now + _multiCardIvMs(s));
+  _multiCardUntil[c.id] = due;
+  await _multiCardNextSave();
+  await _multiCardArm(c, due);
+  return due;
+}
 let _musicAutoUntil = {}; // 20261104：角色主动搜歌/切歌/收藏——按角色记录「下次触发时间点」（随机固定间隔，独立开关）
 let _musicModeSwitchUntil = {}; // 20261109：角色自主切换播放模式——按角色记录「下次可切换时间点」（随机固定间隔，独立开关）
 let _musicInviteUntil = {}; // 20261104：角色主动邀请玩家一起听歌——按角色记录「下次触发时间点」（随机固定间隔，独立开关）
@@ -8164,6 +8260,72 @@ function startProactiveTimer() {
    主动消息/查岗/超频/随机通话/红包 的到期检查与触发。
    挂后台时由 bmBgTick 每 60 秒调用一次：只做静默时间计算 + 消息落库 + 系统通知，
    绝不唤醒任何 DOM 渲染与动画（deliverCharMessage/charSendLetter 内部已有非聊天页不渲染守卫）。 */
+/* 20261205（玩家反馈：随机固定间隔 / 固定间隔「第一轮发一条就再也不发，重开又发一条」）：
+   —— 根因不是概率，是「到点之后的生成/落库只靠 JS 心跳」：
+      屏幕一熄、WebView 被冻结/进程被回收，就没有任何东西去生成这条消息；
+      原来的原生闹钟（bmRegisterAlarm）只弹通知、不生成消息，所以点开通知什么也没有。
+   —— 这里把主动消息接上「原生后台任务」这套已验证可用的链路
+      （四季照料 / 玩家消息回复 / 书信回传都走它）：
+        ① 每次排下一次触发时刻时，同时排一条 bm-background 任务（taskId 带 dueAt）；
+        ② 任务到期：WebView 活着 → 直接推 bmBackgroundDue 事件 → 走 _bmProcessTask 生成并落库；
+           WebView 不在 → 任务留 pending，回前台由 bmBackgroundRecover 按原定时刻补生成；
+        ③ 原来的本地通知闹钟（bmRegisterAlarm）**照旧保留**——通知链路一个字没动。
+   —— 随机模式与固定模式共用同一套：这两条链路本身没有任何差别，
+      差别只在「下一次时刻怎么算」。 */
+
+/* 主动消息后台任务 id：带上 dueAt，便于到期处理时判断「这一拍是否已经发过」 */
+function _proactiveTaskId(charId, dueAt) {
+  return 'proactive|' + charId + '|' + Math.round(dueAt);
+}
+/* 下一次到期时刻（随机 = 区间内随机；固定 = 上次成功 + 间隔） */
+function _proactiveNextDueAt(s, now) {
+  if (s && s.proactiveRandom) {
+    const lo = Math.max(1, parseInt(s.proactiveRandMin, 10) || s.proactiveMin || 5);
+    const hi = Math.max(lo, Math.min(720, parseInt(s.proactiveRandMax, 10) || 120));
+    return now + randInt(lo, hi) * 60000;
+  }
+  return now + ((s && s.proactiveMin) || 10) * 60000;
+}
+/* 已排过的任务时刻（内存哨兵：同一时刻只排一次，避免 15 秒心跳反复打原生调用） */
+const _proactiveArmed = {};
+/* 排「下一次主动消息」：后台任务 + 原来的本地通知闹钟（两者都排，通知链路保持不变） */
+async function _proactiveArm(c, s, dueAt) {
+  try {
+    const due = Math.round(dueAt);
+    if (!(due > Date.now() + 3000)) return;         // 已过期/马上到期：交给本次心跳现场发
+    if (_proactiveArmed[c.id] === due) return;      // 这一拍已经排过
+    const taskId = _proactiveTaskId(c.id, due);
+    /* 20261205：kind 用 'proactiveMsg' —— 原生端对这个 kind 不再弹「引导通知」，
+       因为通知已经由下面 bmRegisterAlarm 的本地闹钟负责；否则同一时刻会弹两条一样的通知。
+       （BmBackgroundReceiver 里 PROACTIVE_MSG_KIND 已同步加入「不发引导通知」名单） */
+    if (bmBackgroundNative()) {
+      try { await bmBackgroundSchedule(taskId, c.id, due, c.name || '访客', 'proactiveMsg'); } catch (e) {}
+    }
+    try { await bmRegisterAlarm(c, 'msg', due); } catch (e) {}
+    _proactiveArmed[c.id] = due;
+  } catch (e) {}
+}
+/* 发完一条后推进基准并预排下一次（心跳与原生到期任务共用，保证两边推进一致） */
+async function _proactiveAdvance(c, now) {
+  const s = getCharChatSettings(c) || {};
+  delete _proactiveRetryAt[c.id];
+  // 20261205：主动消息已被关掉 → 不再推进、不再预排（残留任务由 _bmProcessTask 直接确认掉）
+  if (!s.proactive) return 0;
+  _lastProactive[c.id] = now;
+  let due = 0;
+  if (s.proactiveRandom) {
+    _proactiveRandUntil[c.id] = _proactiveNextDueAt(s, now);
+    due = _proactiveRandUntil[c.id];
+    await _proactiveNextSave();          // 20261205：await —— 调度必须真的落库，否则重开就丢
+  } else {
+    due = now + (s.proactiveMin || 10) * 60000;
+    await _proactiveFixedSave();          // 固定基准同样落库（异步，不强求，但尽量等到）
+  }
+  await _proactiveArm(c, s, due);
+  bmDiag('proactive_advance', { charId: c.id, mode: s.proactiveRandom ? 'random' : 'fixed', due });
+  return due;
+}
+
 async function __proactiveScan() {
   // 20261008：先确保随机调度「下次触发时间点」已从 kv 恢复（幂等懒加载，只读一次）。
   // 否则首次扫描会因 _proactiveRandUntil 还是空而重新随机，覆盖掉持久化的原调度时间。
@@ -8176,6 +8338,7 @@ async function __proactiveScan() {
   {
     const day = todayKey();
     for (const c of characters) {
+      let _proactiveClaimed = null; // 20261216：本拍抢到的任务锁；异常时也要释放，避免 5 分钟 TTL 卡死下一次主动消息
       try { // 20261019 诊断：每角色独立 try/catch，单角色抛错不中断整轮扫描
       const s = getCharChatSettings(c);
       const now = Date.now();
@@ -8206,17 +8369,33 @@ async function __proactiveScan() {
           if (!_pv || !isFinite(_pv) || _pv <= 0 || _pv < now - 24 * 3600 * 1000) {
             _proactiveRandUntil[c.id] = now + randInt(lo, hi) * 60000;
             _proactiveNextSave(); // 20261008：首次播种的 nextProactiveAt 落库（跨会话恢复）
-            bmRegisterAlarm(c, 'msg', _proactiveRandUntil[c.id]); // 20261002ca：预排原生精确闹钟（进程冻结也能到点提醒）
+            // 20261205：闹钟/后台任务统一由下面的 _proactiveArm 排（随机+固定同一套）
           }
           triggerAt = _proactiveRandUntil[c.id];
         } else {
           triggerAt = _lastProactive[c.id] + (s.proactiveMin || 10) * 60000;
         }
+        /* 20261205（G1：冷启动恢复后不补排闹钟）：
+           从 kv 恢复出一个「未来的触发时刻」时，原来的代码直接跳过，闹钟/后台任务
+           在这个会话里根本不存在 —— 重启手机后彻底没了。现在只要触发时刻在未来，
+           就补排一次（_proactiveArm 内部按「同一时刻只排一次」去重，15 秒心跳不会刷原生调用）。 */
+        if (triggerAt > now) await _proactiveArm(c, s, triggerAt);
         /* 20261119：失败不推进基准（7640-7643 的语义：只有「生成 + 落库成功」才推进），
            并且失败后 60 秒内不再重试（否则 15 秒心跳会把 AI 生成打成连发）。
            _proactiveRetryAt 只在内存，不落库：重启后按持久基准继续，不会因为一次失败被永久推迟。 */
         const _retryDue = !_proactiveRetryAt[c.id] || now >= _proactiveRetryAt[c.id];
-        if (now >= triggerAt && _retryDue) {
+        /* 20261205：抢占「这一拍」的处理权 —— 原生到期事件（bmBackgroundDue）与这条心跳
+           会同时看到同一拍到期，靠同一个 taskId 抢占，谁先抢到谁生成，另一条直接退出，
+           杜绝同一时刻发两条。 */
+        const _dueTaskId = _proactiveTaskId(c.id, triggerAt);
+        if (now >= triggerAt && _retryDue && _claimTask(_dueTaskId)) {
+          _proactiveClaimed = _dueTaskId;
+          bmDiag('proactive_fire', {
+            charId: c.id, mode: s.proactiveRandom ? 'random' : 'fixed',
+            min: s.proactiveRandom ? s.proactiveRandMin : s.proactiveMin,
+            max: s.proactiveRandom ? s.proactiveRandMax : s.proactiveMin,
+            overdueMs: Math.max(0, now - triggerAt),
+          });
           // 20260929ba：转账/红包不再搭载在主动消息里——独立「随机红包」模式（下方 s.randomPacket 块）
           // 20260929ah：AI 模式下主动消息由 AI 生成（节奏不变）；失败软回退字卡（不回滚模式开关）
           let msg = null;
@@ -8225,7 +8404,7 @@ async function __proactiveScan() {
                这一轮就干等 60 秒；超过 25 秒直接改用字卡，消息照发不误（字卡模式本来就允许）。 */
             const r = await _withStepTimeout(aiSoftReply(c,
               '请主动给玩家发一条消息（像自然地想起对方）：可以是分享、问候、吐槽或关心，1~3 句，符合角色口吻。',
-              () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || [])), 25000, 'proactive_ai');
+              () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []), 'proactive'), 25000, 'proactive_ai');
             msg = r || drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
           } else {
             msg = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
@@ -8240,20 +8419,16 @@ async function __proactiveScan() {
           // 20261113d：访客偶尔把朋友圈（自己的 / 有关系的人的）分享给玩家，每天最多 1 条
           maybeCharShareMoment(c);
           if (_sent && _sent.persisted) {
-            /* —— 成功：推进基准并落库 —— */
-            delete _proactiveRetryAt[c.id];
-            _lastProactive[c.id] = now;          // 固定模式基准：现在才推进（原来在生成之前推进）
-            if (s.proactiveRandom) {
-              const lo2 = Math.max(1, parseInt(s.proactiveRandMin, 10) || s.proactiveMin || 5);
-              const hi2 = Math.max(lo2, Math.min(720, parseInt(s.proactiveRandMax, 10) || 120));
-              _proactiveRandUntil[c.id] = now + randInt(lo2, hi2) * 60000;
-              _proactiveNextSave(); // 20261008：发送成功后重新生成下一次 nextProactiveAt 并落库
-            } else {
-              _proactiveFixedSave(); // 20261119：固定模式基准落库（此前从未落库，冷启动必回退）
-            }
-            bmDiag('proactive_advance', { charId: c.id, mode: s.proactiveRandom ? 'random' : 'fixed' });
-            // 20261002ca：本轮已触发 → 预排下一轮原生闹钟（挂后台/进程冻结也照常到点提醒）
-            bmRegisterAlarm(c, 'msg', s.proactiveRandom ? _proactiveRandUntil[c.id] : (now + (s.proactiveMin || 10) * 60000));
+            /* —— 成功：推进基准并落库（20261205：统一走 _proactiveAdvance，
+               随机/固定共用；同时排下一次后台任务 + 原来的本地通知闹钟） —— */
+            await _proactiveAdvance(c, now);
+            /* 20261205：这一拍的消息已经落库，撤掉它的原生后台任务（否则闹钟还会再唤醒一次，
+               虽然回来只会被当成「已发过」确认掉，但没必要多耗一次电）。 */
+            try { await bmBackgroundConfirm(_dueTaskId); } catch (e) {}
+            _releaseTask(_dueTaskId, true);
+            _proactiveClaimed = null;
+            /* 20261221c：主动消息成功落地 → 按概率触发「目光」（只掷目光，不掷姻缘牵） */
+            try { maybeGazeAfterProactive(c.id); } catch (e) {}
           } else {
             /* —— 失败：基准不动、下一次不重排，60 秒后再试 —— */
             _proactiveRetryAt[c.id] = Date.now() + 60000;
@@ -8263,6 +8438,8 @@ async function __proactiveScan() {
               err: String((_sent && _sent.error) || 'unknown'),
             });
             bmRegisterAlarm(c, 'msg', _proactiveRetryAt[c.id]); // 闹钟同步挪到重试时刻，避免到点提醒空转
+            _releaseTask(_dueTaskId, false);                    // 20261205：放开这一拍，60 秒后心跳可重试
+            _proactiveClaimed = null;
           }
           // 超频已从主动消息分离，固定在 15 秒 tick 每访客独立计时；此处不再触发
         }
@@ -8303,20 +8480,18 @@ async function __proactiveScan() {
       //     1~N 条字卡（逗号分隔）+ 随机若干 emoji + 表情包（图片）最多 1 张，拼成一条
       //     消息直接上屏（无打字动画）。只对当前聊天角色生效（调度按角色独立）。——
       if (s.multiCardOn) {
-        const mcLo = Math.max(1, Math.min(720, parseInt(s.multiCardIntervalMin, 10) || 40));
-        const mcHi = Math.max(1, Math.min(720, parseInt(s.multiCardIntervalMax, 10) || 240));
-        const mcIvMin = Math.min(mcLo, mcHi), mcIvMax = Math.max(mcLo, mcHi);
-        const nextMcIv = () => mcIvMin + Math.floor(Math.random() * (mcIvMax - mcIvMin + 1)); // [lo,hi] 闭区间随机分钟
+        await _multiCardNextLoad();
         if (!_multiCardUntil[c.id]) {
-          _multiCardUntil[c.id] = now + nextMcIv() * 60000; // 首次播种
-          try { bmRegisterAlarm(c, 'msg', _multiCardUntil[c.id]); } catch (e) {}
+          await _multiCardScheduleNext(c, s, now); // 首次播种（落库 + 排原生后台任务）
         } else if (now >= _multiCardUntil[c.id]) {
-          _multiCardUntil[c.id] = now + nextMcIv() * 60000; // 重排下一次
-          try { bmRegisterAlarm(c, 'msg', _multiCardUntil[c.id]); } catch (e) {}
+          await _multiCardScheduleNext(c, s, now); // 先重排下一次（同步改内存，防重入）
           try { await _withStepTimeout(_sendMultiCardCombo(c, s), 12000, 'multiCardCombo'); } catch (e) {}
+        } else {
+          await _multiCardArm(c, _multiCardUntil[c.id]); // 恢复出的未来时刻：补排后台任务（内存哨兵去重）
         }
       } else if (_multiCardUntil[c.id]) {
         delete _multiCardUntil[c.id]; // 关闭即清除，重开重新播种
+        await _multiCardNextSave();
       }
 
       // —— 角色主动搜歌/切歌/收藏（20261104：互动B，总开关 musicAuto + 随「一起听」联动）——
@@ -8553,24 +8728,14 @@ async function __proactiveScan() {
           if (!_checkinUntil[c.id] || _checkinUntil[c.id] <= now) {
             _checkinUntil[c.id] = now + randInt(20, 180) * 60000; // 20~180 分钟内随机查岗一次
             _checkinCount[c.id + '|' + day]++;
-            // 20260929ah：查岗寄语 AI 模式由 AI 生成（TA 在做什么也由 AI 编），失败回退字卡
-            let text;
-            if (await isCharAIMode(c.id)) {
-              text = await aiSoftReply(c,
-                '请以角色身份发一条「突击查岗」消息给玩家：先问玩家现在在做什么，再自然地说出你此刻正在做的一件具体小事（符合人设与当前时段）。2~3 句。',
-                () => {
-                  const doing = drawFrom([cards.customReplies, ...(cards.customReplyGroups || []).map(g => g.items || [])].flat());
-                  return `突击查岗！你现在在做什么？\n我在做：${doing}`;
-                });
-            } else {
-              const doing = drawFrom([cards.customReplies, ...(cards.customReplyGroups || []).map(g => g.items || [])].flat());
-              text = `突击查岗！你现在在做什么？\n我在做：${doing}`;
-            }
-            // 20261103：角色查岗带位置（随机经纬度 / 50% 其他维度）+ 天气 + 状态（受「允许发送位置」开关控制）
+            /* 20261204（玩家清单 L1/L2）：先算「位置 + 天气 + 状态」，再让 AI 写话。
+               以前的顺序是先让 AI 编、再随机丢一个位置，结果 AI 完全不知道自己「在哪」，
+               而位置又可能落在跟人设无关的「第 N 维度」。现在位置先定，并且维度受
+               _personaHasDimension 约束；AI 拿到位置事实后再写，才说得出「我在哪」。 */
             let loc = null, weather = null, doing = null, distKm = null;
             if (s.checkinLocation !== false) {
               const p = _randWorldPos();
-              const dim = _randDim();
+              const dim = _randDim(c);          // ← 人设没写维度就恒为本世界
               loc = { lat: p.lat, lng: p.lng, dim };
               if (dim > 0) {
                 weather = _randWeather();
@@ -8583,6 +8748,22 @@ async function __proactiveScan() {
                 if (myPos.ok) distKm = _distKm(p.lat, p.lng, myPos.lat, myPos.lng);
               }
               doing = _drawCheckinStatus();
+            }
+            // 20260929ah：查岗寄语 AI 模式由 AI 生成（TA 在做什么也由 AI 编），失败回退字卡
+            const _ckFallback = () => {
+              const d2 = drawFrom([cards.customReplies, ...(cards.customReplyGroups || []).map(g => g.items || [])].flat());
+              return `突击查岗！你现在在做什么？\n我在做：${d2}`;
+            };
+            let text;
+            if (await isCharAIMode(c.id)) {
+              const locLine = s.checkinLocation !== false
+                ? `\n【你此刻所在（系统给定的事实，不要改）】${_locPhrase(loc)}${weather ? `，天气 ${weather.desc || ''}${weather.temp != null ? ' ' + weather.temp + '°C' : ''}` : ''}`
+                : '';
+              text = await aiSoftReply(c,
+                `你现在要主动发一条「突击查岗」给玩家：先问玩家现在在做什么，再自然地说出你此刻正在做的一件具体小事（必须符合你的人设和当前时段）。2~3 句，不要解释你在做什么格式。${locLine}`,
+                _ckFallback, 'checkin', { loc, weather, doing });
+            } else {
+              text = _ckFallback();
             }
             await deliverCharMessage(c, text, 'checkin', { text, location: loc, weather, doing, marker: 'TA', distKm });
           }
@@ -8597,7 +8778,17 @@ async function __proactiveScan() {
         const cll = Math.max(0, parseInt(s.callDailyLimit, 10) || 0); // 0 = 不限制
         if (!_callCount[c.id + '|' + day]) _callCount[c.id + '|' + day] = 0;
         if (!cll || _callCount[c.id + '|' + day] < cll) {
-          if (!_callUntil[c.id] || _callUntil[c.id] <= now) {
+          /* 20261204：来电触发方式二选一（互斥）——
+             · 'interval'（默认）：沿用随机固定区间，_callUntil 记下次来电时刻，到点即来；
+             · 'chance'：完全不看区间、也不写 _callUntil，每次心跳按设定百分比掷一次，抽中即来电。
+             切换模式后互不影响：概率模式不读 _callUntil，间隔模式不看 callChance。 */
+          if (s.callTriggerMode === 'chance') {
+            const pct = Math.max(0, Math.min(100, parseFloat(s.callChance) || 0));
+            if (pct > 0 && Math.random() * 100 < pct) {
+              _callCount[c.id + '|' + day]++;
+              triggerIncomingCall(c);
+            }
+          } else if (!_callUntil[c.id] || _callUntil[c.id] <= now) {
             // 20261105：随机来电间隔改为可配置（callIntervalMin~Max，默认 30~240 分钟）
             const ciLo = Math.max(1, Math.min(1440, parseInt(s.callIntervalMin, 10) || 30));
             const ciHi = Math.max(1, Math.min(1440, parseInt(s.callIntervalMax, 10) || 240));
@@ -8620,7 +8811,25 @@ async function __proactiveScan() {
 
       // —— 权重记忆主动表示（20261002ch）：纪念日当天主动庆祝/送礼/发圈 + 平时权重记忆低频提及 ——
       try { await _maybeWeightedAction(c, now); } catch (e) { bmDiag('char_weighted_error', { charId: c.id, err: String(e && e.message || e) }); }
-      } catch (e) { bmDiag('char_scan_error', { charId: c.id, err: String(e && e.message || e) }); } // 20261019 诊断：单角色异常不中断整轮
+      } catch (e) {
+        /* 20261216：如果本拍已经抢到主动消息任务锁后抛错，必须立刻释放 ——
+           否则 _TASK_CLAIM_TTL(5 分钟) 内同一 due 的 _claimTask 一直返回 false，
+           表现为「前台挂着也要等 5~7 分钟才发下一条」。16 秒后再重试。 */
+        if (_proactiveClaimed) {
+          try { _releaseTask(_proactiveClaimed, false); } catch (e2) {}
+          _proactiveRetryAt[c.id] = Date.now() + 16000;
+          bmDiag('proactive_claim_released', { charId: c.id, taskId: _proactiveClaimed });
+          _proactiveClaimed = null;
+        }
+        bmDiag('char_scan_error', { charId: c.id, err: String(e && e.message || e) });
+      } // 20261019 诊断：单角色异常不中断整轮
+    }
+
+    /* 20261206：元旦苹果礼 —— 独立于每位访客的主动消息开关，也不占用任何主动消息的计时基准。
+       只在 1 月 1 日成立：平安夜送过派（记忆宫殿里有 pal_pie_）的访客，必定送玩家一颗苹果。
+       放整轮循环之后：它自己按角色跑、有自己的单轮预算，跑不完下一拍接着来。 */
+    try { await _appleGiftSweep(); } catch (e) {
+      try { bmDiag('apple_sweep_error', { err: String(e && e.message || e) }); } catch (e2) {}
     }
   }
 }
@@ -8677,7 +8886,7 @@ async function _maybeWeightedAction(c, now = Date.now()) {
     if (aiOn) {
       msg = await aiSoftReply(c,
         `请以角色身份，自然地、不经意地主动提起一件你特别在意的事（你们之间很重要的记忆）：${topic}。像突然想起一样带一句，1~2 句，符合角色口吻，不要生硬。`,
-        () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []));
+        () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []), 'proactive');
     } else {
       msg = `我突然想起……${topic}`;
     }
@@ -8704,7 +8913,7 @@ async function _doAnnivCelebration(c, annivList) {
         if (aiOn) {
           msg = await aiSoftReply(c,
             `今天是你们的重要纪念日「${reason}」！请以角色身份热情、自然地庆祝，表达你的心意（1~3 句），符合角色口吻。`,
-            () => `今天是我们${reason}，我会一直记得。`);
+            () => `今天是我们${reason}，我会一直记得。`, 'proactive');
         } else {
           msg = `今天是我们的「${reason}」，我一直都记得这个日子。`;
         }
@@ -8713,7 +8922,7 @@ async function _doAnnivCelebration(c, annivList) {
         if (aiOn) {
           const content = await aiSoftReply(c,
             `今天是你们的重要纪念日「${reason}」。请以角色身份发一条庆祝的朋友圈动态（20~50 字，温暖、有画面感），只输出动态正文。`,
-            () => `今天是我们「${reason}」，谢谢有你在。`);
+            () => `今天是我们「${reason}」，谢谢有你在。`, 'moment');
           if (content) await aiPostMomentFromTag(c.id, content, {});
         } else {
           await aiPostMomentFromTag(c.id, `今天是我们「${reason}」，谢谢有你在身边。`, {});
@@ -9225,6 +9434,19 @@ function bmTaskId(charId, kind) { return String(charId) + '|' + String(kind); }
 let _taskClaimed = {};
 const _TASK_CLAIM_TTL = 5 * 60000; // 僵尸锁超时 5 分钟
 
+/* 20261205：kv 里的任务映射只增不减会越积越大——主动消息现在每一拍都会生成一个新的
+   taskId（proactive|charId|dueAt），长期运行会让 bmTaskMsg / bmBgTaskStates 无限膨胀。
+   保留最近 max 条（对象键顺序即插入顺序，丢最早的），不影响「已有的消息映射仍可查到」。 */
+function _pruneKVMap(map, max) {
+  try {
+    const keys = Object.keys(map || {});
+    if (keys.length > max) {
+      for (const k of keys.slice(0, keys.length - max)) delete map[k];
+    }
+  } catch (e) {}
+  return map;
+}
+
 /* 抢占处理权：同步读 + 同步置位（JS 单线程同步块内原子，无异步间隙）。
    返回 true = 抢占成功（本路径继续生成+落库）；false = 已有路径在处理，立即退出。
    持久化 kv bmBgTaskStates 在【异步、失败可回退】中执行——写失败则清内存锁回退，
@@ -9237,7 +9459,7 @@ function _claimTask(taskId) {
   // 异步持久化 claimed 状态（失败回退内存锁）
   (async () => {
     try {
-      const map = (await getSetting('bmBgTaskStates', {})) || {};
+      const map = _pruneKVMap((await getSetting('bmBgTaskStates', {})) || {}, 240);
       map[taskId] = 'claimed';
       await setSetting('bmBgTaskStates', map);
     } catch (e) {
@@ -9254,7 +9476,7 @@ function _releaseTask(taskId, done) {
   delete _taskClaimed[taskId];
   (async () => {
     try {
-      const map = (await getSetting('bmBgTaskStates', {})) || {};
+      const map = _pruneKVMap((await getSetting('bmBgTaskStates', {})) || {}, 240);
       if (done) map[taskId] = 'done'; else delete map[taskId];
       await setSetting('bmBgTaskStates', map);
     } catch (e) {}
@@ -9275,7 +9497,7 @@ async function bmTaskMsgGet(taskId) {
    不改变「消息已落库」的事实——重试时靠消息记录上的 taskId 字段辅助查重兜底。 */
 async function bmTaskMsgSet(taskId, msgId) {
   try {
-    const map = (await getSetting('bmTaskMsg', {})) || {};
+    const map = _pruneKVMap((await getSetting('bmTaskMsg', {})) || {}, 240);
     map[taskId] = msgId;
     await setSetting('bmTaskMsg', map);
   } catch (e) {
@@ -9359,6 +9581,30 @@ async function bmBackgroundRecover() {
    顺序：查 bmTaskMsg[taskId] → 有 msgId 补 confirm；无则生成 → 落库 → confirm。
    返回 true = 消息已成功落库并确认（含「已有消息只补 confirm」的情况）；false = 落库失败。 */
 async function _bmProcessTask(c, kind, taskId) {
+  /* 20261205：主动消息任务（taskId = proactive|charId|dueAt）的「这一拍已发过」判定。
+     心跳（15s/60s）与原生到期事件会同时看到同一拍到期；谁先发成功，_lastProactive
+     就推到「现在」（两种模式都推），后到的那个任务 dueAt 落在上一次成功之前 → 只确认、不重发。
+     没有任何一次发送成功时 _lastProactive 停在更早的时刻，照常补发（这才是真·漏发）。
+     这里刻意不看 proactiveRandom：判断依据是「这一拍有没有真的发出去过」，与模式无关。 */
+  const _isProactive = /^proactive\|/.test(String(taskId || ''));
+  if (_isProactive) {
+    try {
+      // 20261205：主动消息已经关掉的角色 → 之前排下的任务不再生成消息，直接确认掉
+      const _s0 = getCharChatSettings(c) || {};
+      if (!_s0.proactive) {
+        await bmBackgroundConfirm(taskId);
+        bmDiag('bg_process_proactive_off', { taskId });
+        return true;
+      }
+      const _due = parseInt(String(taskId).split('|')[2], 10) || 0;
+      const _lastSent = _lastProactive[c.id] || 0;
+      if (_due && _lastSent >= _due - 1000) {
+        await bmBackgroundConfirm(taskId);
+        bmDiag('bg_process_proactive_stale', { taskId, due: _due, lastSent: _lastSent });
+        return true;
+      }
+    } catch (e) {}
+  }
   // 1. 查落库映射（权威）：已有 msgId = 消息已落库，只差 confirm
   const existing = await bmTaskMsgGet(taskId);
   if (existing) {
@@ -9374,12 +9620,46 @@ async function _bmProcessTask(c, kind, taskId) {
     bmDiag('bg_process_field_hit', { taskId, msgId: fieldHit });
     return true;
   }
+  // 1.6 多字卡组合回复（kind=multiCard，taskId=multiCard|charId|due）：
+  //     到点由原生后台任务唤醒/回前台 recoverDue 时，补发一套组合字卡并走正常消息通知；
+  //     先看开关、是否已被心跳抢先发过、是否已推进到下一拍，避免重复。
+  if (/^multiCard\|/.test(String(taskId || ''))) {
+    try {
+      const s = getCharChatSettings(c) || {};
+      if (!s.multiCardOn) {
+        await bmBackgroundConfirm(taskId);
+        bmDiag('bg_process_multicard_off', { taskId });
+        return true;
+      }
+      await _multiCardNextLoad();
+      const due = parseInt(String(taskId).split('|')[2], 10) || 0;
+      const next = _multiCardUntil[c.id] || 0;
+      if (due && next > due + 30000) {
+        await bmBackgroundConfirm(taskId);
+        bmDiag('bg_process_multicard_stale', { taskId, due: due, next: next });
+        return true;
+      }
+      const r = await _sendMultiCardCombo(c, s, taskId);
+      if (r && r.persisted) {
+        await bmTaskMsgSet(taskId, r.msgId);
+        await _multiCardScheduleNext(c, s, Date.now());
+        await bmBackgroundConfirm(taskId);
+        bmDiag('bg_process_multicard_done', { taskId, msgId: r.msgId });
+        return true;
+      }
+      bmDiag('bg_process_multicard_fail', { taskId, err: r && r.error });
+      return false;
+    } catch (e) {
+      bmDiag('bg_process_multicard_fail', { taskId, err: String(e && e.message || e) });
+      return false;
+    }
+  }
   // 2. 无消息 → 生成 + 落库
   let msg = null;
   if (await isCharAIMode(c.id)) {
     const r = await aiSoftReply(c,
       '请主动给玩家发一条消息（像自然地想起对方）：可以是分享、问候、吐槽或关心，1~3 句，符合角色口吻。',
-      () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []));
+      () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []), 'proactive');
     msg = r;
   } else {
     msg = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
@@ -9389,6 +9669,11 @@ async function _bmProcessTask(c, kind, taskId) {
   if (r && r.persisted) {
     await bmTaskMsgSet(taskId, r.msgId);
     await bmBackgroundConfirm(taskId);
+    /* 20261205：后台任务补发成功后，必须把这条主动消息的调度推进到下一拍，
+       否则下一拍心跳会看到「还是过期状态」又发一条（重复消息）。 */
+    if (_isProactive) { try { await _proactiveAdvance(c, Date.now()); } catch (e) {} }
+    /* 20261221c：后台到期的主动消息同样按概率触发「目光」（只掷目光，不掷姻缘牵） */
+    if (_isProactive) { try { maybeGazeAfterProactive(c.id); } catch (e) {} }
     bmDiag('bg_process_done', { taskId, msgId: r.msgId });
     return true;
   } else {
@@ -10850,6 +11135,18 @@ function bmMultiTouchRecent() { return Date.now() - _bmMultiTouchAt < 1200; }
 function bmInternalBack() {
   // 软件声明未同意期间：不许任何返回动作绕过声明（声明弹窗也不被侧滑关掉）
   if (_noticeGate) return false;
+  // 0-0) 元旦贺卡全屏层开着（z=2147483020，盖在星图/弹窗/聊天最上层）→ 物理返回键 / 系统侧滑：
+  //      先收掉贺卡并走关闭回调（送达时标已读、刷列表），不再误关下面那层页面/弹窗（20261219f）
+  if (document.getElementById('ag-stage')) {
+    if (typeof _agDismiss === 'function') _agDismiss();
+    return true;
+  }
+  // 0) 关系星图全屏层开着（z=132 盖在所有页面/弹窗之上）→ 物理返回键 / 系统侧滑：退出星图层回上一页（等同点右上角 X）
+  const relmapLayer = document.getElementById('relmap-layer');
+  if (relmapLayer && relmapLayer.classList.contains('show')) {
+    if (typeof closeRelMapLayer === 'function') closeRelMapLayer();
+    return true;
+  }
   // 1) 最上层弹窗开着 → 关弹窗（等于取消，closeModal 内部处理访客主页/设置上下文回退）
   const mask = $('#modal-mask');
   if (mask && mask.classList.contains('show')) { closeModal(); return true; }
@@ -11582,12 +11879,16 @@ async function showCharProfile(charId = null) {
         <div class="cp-hero-bg" style="${c.profileBg ? `background:url(&quot;${imgSrc(c.profileBg)}&quot;) center/cover;` : ''}"></div>
         <label class="cp-bg-change" for="cp-bg-input" title="更换访客主页背景">${icon('camera', 14)} 背景</label>
         <input type="file" id="cp-bg-input" accept="image/*" style="display:none;">
-        <div class="cp-avatar">${c.avatar ? `<img src="${imgSrcAttr(c.avatar)}">` : escapeHtml(c.name[0] || '?')}</div>
+        <div class="cp-avatar" id="cp-avatar-btn" title="查看访客资料" style="cursor:pointer;">${c.avatar ? `<img src="${imgSrcAttr(c.avatar)}">` : escapeHtml(c.name[0] || '?')}</div>
       </div>
       <div class="cp-info">
         <div class="cp-name">${escapeHtml(c.name)}</div>
         <div class="cp-sign">${escapeHtml(charSign || '')}</div>
-        ${c.bio ? `<div class="cp-bio">${escapeHtml(c.bio)}</div>` : ''}
+        ${/* 20261204（玩家清单 L5）：访客生平不再直接铺在主页上。
+             主页上原先会把「访客生平」整段（最多 3000 字）全量渲染出来，玩家觉得
+             访客资料被摊在主页上不合适。现在默认隐藏，点头像才展开；点「编辑访客资料」
+             也照样能看。 */''}
+        <div class="cp-bio" id="cp-bio-panel" style="display:none;max-height:38vh;overflow:auto;text-align:left;padding:0 4px;">${c.bio ? escapeHtml(c.bio) : '<span style="color:var(--text-tertiary);">还没有填写访客资料</span>'}</div>
         <div class="cp-chips">
           <span class="chip"><i data-icon="coin" data-size="16"></i> ¥${c.wallet ?? 100000}</span>
           <span class="chip ghost" id="cp-relation-chip" style="cursor:pointer;">关系：${escapeHtml(relation)}</span>
@@ -11609,6 +11910,15 @@ async function showCharProfile(charId = null) {
   `);
 
   $('#btn-profile-close').onclick = () => { _charProfileActive = null; closeModal(); };
+  /* 20261204：访客生平改成「点头像才看」——主页不再默认摊开访客资料 */
+  try {
+    const _av = $('#cp-avatar-btn'), _bp = $('#cp-bio-panel');
+    if (_av && _bp) _av.onclick = () => {
+      const show = _bp.style.display === 'none';
+      _bp.style.display = show ? 'block' : 'none';
+      if (show) _bp.scrollTop = 0;
+    };
+  } catch (e) {}
   // 访客主页背景图上传
   $('#cp-bg-input').onchange = async (e) => {
     const file = e.target.files[0];
@@ -12341,6 +12651,52 @@ function showBanWordsModal(c) {
   $('#ban-save').onclick = () => commit({});
 }
 
+/* ---------- 关系星图（20261213）：全屏独立页 network/index.html ----------
+   为什么做成独立 iframe 单页：
+     · 星图 + 导图两套布局、大量 SVG 节点与连线，塞进 #modal-content 会和现有
+       openModal 单实例叠窗机制打架（二级弹窗关闭要重开底层视图）；
+     · 页面只读 IndexedDB（characters / kv），不放回任何东西 —— 观察性功能不碰数据；
+     · 「+」新增的角色存在 localStorage(bm_relmap_extra)，永远不进 characters，
+       所以不会出现在聊天页，也不会污染关系网设置（玩家明确要求）。
+   复用四季那套 #season-layer 的做法：iframe 只加载一次，关层只是隐藏。 */
+let _relMapFrameLoaded = false;
+function ensureRelMapLayer() {
+  let layer = document.getElementById('relmap-layer');
+  if (!layer) {
+    layer = document.createElement('div');
+    layer.id = 'relmap-layer';
+    layer.innerHTML = '<iframe id="relmap-frame" allow="fullscreen" title="关系星图"></iframe>';
+    document.body.appendChild(layer);
+  }
+  return layer;
+}
+function openRelMapLayer() {
+  const layer = ensureRelMapLayer();
+  const frame = document.getElementById('relmap-frame');
+  if (frame && !_relMapFrameLoaded) {
+    frame.src = 'network/index.html?v=20261219d';   // 带缓存戳，页面改了不用清整个缓存
+    _relMapFrameLoaded = true;
+  }
+  layer.classList.add('show');
+  /* 每次打开都刷新一次数据：刚改过的关系要能立刻反映到星图上。
+     首帧还没 load 完时 postMessage 会落空，页面自己的 boot() 也会读一次，不影响。 */
+  try { frame.contentWindow.postMessage({ type: 'relmap-refresh' }, '*'); } catch (e) {}
+  try { if (window.bmTypecard && typeof window.bmTypecard.updateFloatDot === 'function') window.bmTypecard.updateFloatDot(); } catch (e) {}
+}
+function closeRelMapLayer() {
+  const layer = document.getElementById('relmap-layer');
+  if (layer) layer.classList.remove('show');
+}
+window.addEventListener('message', (ev) => {
+  const d = ev.data || {};
+  if (d.type === 'relmap-close') closeRelMapLayer();
+  /* 20261215：星图页里直接改了角色关系（写回 IndexedDB characters），
+     通知宿主把内存里的 characters 刷新一遍，避免关掉星图后还拿旧数据 */
+  if (d.type === 'relmap-data-changed') {
+    try { if (typeof refreshCharacters === 'function') refreshCharacters(); } catch (e) {}
+  }
+});
+
 /* 关系网总览（交互式：先选角色 → 查看/直接修改 TA 与玩家、与其他所有访客的关系） */
 async function showRelationsModal(selectedId = null) {
   /* 第一步：可交互的访客列表（分组可折叠 + 批量管理可勾选/整组勾选/删除） */
@@ -12361,12 +12717,13 @@ async function showRelationsModal(selectedId = null) {
       </div>`;
 
     openModal(`
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;">
-        <div style="font-size:18px;font-weight:600;">关系网</div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <button class="btn" style="padding:6px 12px;font-size:13px;" id="rel-groups">分组</button>
-          <button class="btn" style="padding:6px 12px;font-size:13px;" id="rel-batch">${relBatch ? '退出批量' : '批量管理'}</button>
-          <button class="icon-btn" id="rel-all-close"><i data-icon="close" data-size="17"></i></button>
+      <div class="rel-head">
+        <div class="rel-head-t">关系网</div>
+        <div class="rel-head-acts">
+          <button class="icon-btn" id="rel-open-map" aria-label="关系星图" title="关系星图"><i data-icon="star" data-size="17"></i></button>
+          <button class="icon-btn" id="rel-groups" aria-label="分组" title="分组"><i data-icon="folder" data-size="17"></i></button>
+          <button class="icon-btn${relBatch ? ' active' : ''}" id="rel-batch" aria-label="${relBatch ? '退出批量管理' : '批量管理'}" title="${relBatch ? '退出批量管理' : '批量管理'}"><i data-icon="checklist" data-size="17"></i></button>
+          <button class="icon-btn" id="rel-all-close" aria-label="关闭" title="关闭"><i data-icon="close" data-size="17"></i></button>
         </div>
       </div>
       <div style="color:var(--text-secondary);font-size:13px;margin-bottom:14px;">${relBatch ? '批量模式：勾选访客可清除 TA 们的所有关系（访客保留）；点击分组标题可整组勾选' : '点击任意访客，查看并直接修改 TA 与玩家、与其他所有访客的关系'}</div>
@@ -12390,6 +12747,7 @@ async function showRelationsModal(selectedId = null) {
       ${relBatch ? `<div style="display:flex;gap:10px;margin-top:16px;"><button class="btn danger block" id="rel-batchdel">清除所选关系</button></div>` : ''}
     `);
     $('#rel-all-close').onclick = closeModal;
+    $('#rel-open-map').onclick = () => openRelMapLayer();
     $('#rel-groups').onclick = () => showCharGroupsModal();
     $('#rel-batch').onclick = () => { window._relBatch = !relBatch; showRelationsModal(null); };
 
@@ -13068,8 +13426,10 @@ function _storyWaitReply(charId, startedAt, cb){
 
 /* 全屏演出层（iframe）：目前只有「目光」用。
    20261113h：删掉 90 秒自动收掉 —— 用户定案，这两个事件一旦触发就锁死界面，
-   只能靠回复解锁，不许加任何兜底退出。 */
-function _storyOverlay(src){
+   只能靠回复解锁，不许加任何兜底退出。
+   20261221c：第二个参数 replyCharId —— 主动消息触发的目光不一定停在该角色聊天页，
+   目光里回的那句话要明确发给这个角色（先切到 TA 的聊天再发，否则会发错人）。 */
+function _storyOverlay(src, replyCharId){
   if (document.getElementById('story-layer')) return;
   const w = document.createElement('div');
   w.id = 'story-layer';
@@ -13091,11 +13451,40 @@ function _storyOverlay(src){
     if (d.type === 'gaze-reply' && d.text){
       /* 玩家在「目光」里回的那句话，等这一层撤掉之后再作为一条真实消息发出去，
          让它走正常的角色回复流程。 */
-      setTimeout(() => { try { sendMessage(String(d.text).slice(0, 600)); } catch (e) {} }, 1100);
+      const _txt = String(d.text).slice(0, 600);
+      setTimeout(async () => {
+        try {
+          if (replyCharId && !(currentCharId === replyCharId && document.body.dataset.view === 'chat')){
+            await openChat(replyCharId);
+          }
+          if (replyCharId && currentCharId !== replyCharId) return;
+          sendMessage(_txt);
+        } catch (e) {}
+      }, 1100);
     }
     if (d.type === 'gaze-done') setTimeout(close, 280);
   };
   window.addEventListener('message', onMsg);
+}
+
+/* 20261221：目光事件「拉回」—— 把玩家从任意软件强行拉回《白日梦》一次。
+   走原生 BmOverlay.pullToFront()：只把本应用任务栈移到最前（不重建 WebView、
+   不拆悬浮窗、不触发 onEnterApp）。每次目光触发只调一次；旧版 APK 没这方法时静默跳过。
+   20261221b：拉回前先查悬浮窗权限（SYSTEM_ALERT_WINDOW，后台启动豁免来源）；
+   未授权不调原生、不假装成功（原生 pullToFront 内也会再查一次兜底）。 */
+async function gazePullToFront(){
+  try {
+    const P = (window.Capacitor && window.Capacitor.Plugins) || {};
+    const BO = P.BmOverlay;
+    if (!BO || typeof BO.pullToFront !== 'function') return false;
+    if (typeof BO.checkPermission === 'function'){
+      let st = null;
+      try { st = await BO.checkPermission(); } catch (e) { st = null; }
+      if (!(st && st.granted)) return false;
+    }
+    const r = await BO.pullToFront();
+    return !!(r && r.ok);
+  } catch (e) { return false; }
 }
 
 function maybeStoryEventAfterReply(charId, startedAt){
@@ -13130,7 +13519,38 @@ function maybeStoryEventAfterReply(charId, startedAt){
        但入口从来没把 cry 传进去过，等于永远看不到。 */
     const cry = Math.random() < .4 ? '&cry=1' : '';
     _storyOverlay(STORY_EVENTS.gaze.page + '?embed=1' + (sm ? '&sm=' + encodeURIComponent(sm) : '') + '&cn=' + encodeURIComponent(charNameOf(charId)) + cry);
+    /* 20261221：目光触发时拉回前台（聊天设置 › 回复 › 目光 · 触发时拉回，默认开）。
+       先起演出层再拉回，玩家回到前台时眼睛已经在等他；每次触发只拉这一次，不循环。 */
+    if (cs.eventGazePullBack !== false) {
+      try { gazePullToFront(); } catch (e) {}
+    }
   });
+}
+
+/* 20261221c：角色主动发消息（proactive）也能触发「目光」——只掷目光，不掷姻缘牵。
+   与玩家发消息后的目光共用同一套开关/概率（聊天设置 › 回复 › 目光）：
+     · eventGaze 关掉 → 主动消息不触发；eventGazeChance 为同一概率（默认 1.2%）。
+     · 触发后先起全屏目光层（_storyOverlay 带 replyCharId，回复会落到主动发消息的 TA 名下），
+       再按「目光 · 触发时拉回」开关把玩家从任意软件拉回前台一次。
+   入口：__proactiveScan 主动消息落库成功后、_bmProcessTask 后台到期主动消息成功落库后。 */
+async function maybeGazeAfterProactive(charId){
+  try {
+    const c = (characters || []).find(x => x.id === charId);
+    if (!c) return;
+    if (document.getElementById('story-layer')) return;
+    const cs = getCharChatSettings(c);
+    if (!storyEventEnabled('gaze', cs) || !storyEventReady('gaze')) return;
+    if (!(Math.random() < storyEventChance('gaze', cs))) return;
+    if (document.getElementById('story-layer')) return;
+    let sm = '';
+    try { sm = await buildGazeWhisper(charId); } catch (e) { sm = ''; }
+    if (document.getElementById('story-layer')) return;
+    const cry = Math.random() < .4 ? '&cry=1' : '';
+    _storyOverlay(STORY_EVENTS.gaze.page + '?embed=1' + (sm ? '&sm=' + encodeURIComponent(sm) : '') + '&cn=' + encodeURIComponent(charNameOf(charId)) + cry, charId);
+    if (cs.eventGazePullBack !== false) {
+      try { gazePullToFront(); } catch (e) {}
+    }
+  } catch (e) {}
 }
 
 /* 20261116：双击戳一戳垫片 → 画面正中把同一个小球动作放大播一遍
@@ -13408,8 +13828,17 @@ async function sendCharPoke(c) {
     if (await isCharAIMode(c.id)) {
       const cfg = await loadAIConfig();
       if (cfg.chatApi && cfg.chatApi.url) {
+        /* 20261204（玩家反馈「AI 模式的戳一戳很奇怪」）：原来这里只给了一个名字，
+           人设、关系、刚才聊了什么全都没有 —— 生成的戳一戳自然像通用模板，不像这个人。
+           现在把「人设 + 关系 + 最近几句」一起给进去，并且明确要求不许 OOC。 */
+        let pokeCtx = '';
+        try {
+          const rc = await idbGetMessagesByChar(c.id, 8);
+          pokeCtx = (rc || []).slice(-6).map(m => `${m.from === 'me' ? '玩家' : c.name}：${aiContextMsgText(m, c)}`).join('\n');
+        } catch (e) {}
+        const pokeSys = `你就是「${c.name}」本人（不是助手、不是 AI）。\n【你的人设】${(c.bio || '').trim() || '（玩家没填写，按你一贯的性格自然发挥，不要自来熟）'}\n${c.relation && c.relation !== '无' ? `【你和玩家的关系】${c.relation}\n` : ''}${Array.isArray(c.playerNicknames) && c.playerNicknames.length ? `【你平时怎么称呼玩家】${c.playerNicknames.join('、')}\n` : ''}【最高准则】人设绝对优先：说话方式、语气、性格都不能为了讨好玩家而改变，不能跳出角色，不能承认自己是 AI。\n${pokeCtx ? `【你们刚才在聊】\n${pokeCtx}\n` : ''}现在你要以「你这个人」的方式，主动戳一戳玩家：输出一句 20 字以内的俏皮话或小动作，必须贴合你的人设和刚才聊的氛围，不要通用套路；不要标点结尾，不要解释，只输出这一句。`;
         const r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, [
-          { role: 'system', content: `你是角色扮演 AI（扮演${c.name}）。请以角色的口吻"戳一戳"玩家：输出一句 20 字内的俏皮短句，可用「TA」指代玩家，不要跳出角色，不要标点结尾，不要任何解释。` },
+          { role: 'system', content: pokeSys },
           { role: 'user', content: '戳一戳玩家。' },
         ], { temperature: 1.0 });
         if (r.ok && r.text) text = r.text.trim().slice(0, 40);
@@ -14208,6 +14637,10 @@ async function sendVideoCard(charId, video, from, replyTo) {
       videoId: video.videoId || '',
       embed: video.embed || '',
       url: video.url || video.playUrl || '',
+      /* 20261204：作者/时长一并落库——AI 读「你发过什么视频」时靠这两个字段大致了解内容，
+         只用元数据，不下载不解析视频本体（省钱）。 */
+      author: video.author || '',
+      duration: video.duration || 0,
       images: images.slice(0, 9) || [],   // 20261105：图集（小红书图文），最多存 9 张
       motto: motto || '',
       time: Date.now(),
@@ -14294,17 +14727,39 @@ function showVideoEntry() {
   };
 }
 
-/* 角色回应玩家发的视频：独立卡片（抽字卡寄语） */
+/* 角色回应玩家发的视频：独立卡片（AI 模式按视频内容回应，字卡模式抽寄语） */
 async function charReplyVideo(charId, video) {
   try {
     const c = characters.find(x => x.id === charId);
     if (!c) return;
+    /* 20261204（玩家清单 L4）：以前不论什么模式都只抽一句字卡，AI 根本不知道玩家发了
+       什么视频（"这个视频，我记住了"就是全部反馈）。现在 AI 模式把平台/标题/作者/时长
+       交给 AI，让它就着标题说一句自己的看法；只看元数据，不解析视频文件。 */
+    const _vPlat = { bilibili: 'B站', douyin: '抖音', xiaohongshu: '小红书', youtube: 'YouTube', direct: '本地视频', link: '链接' }[video.platform] || '视频';
+    const _vBits = [];
+    if (video.title) _vBits.push(`《${video.title}》`);
+    if (video.author) _vBits.push(`作者：${video.author}`);
+    if (video.duration) {
+      const sec = Number(video.duration) || 0;
+      if (sec > 0) _vBits.push(`时长 ${sec >= 3600 ? (sec / 3600).toFixed(1) + ' 小时' : Math.round(sec / 60) + ' 分钟'}`);
+    }
+    const _vDesc = `${_vPlat}视频 ${_vBits.join(' · ') || '（没拿到标题）'}`;
     let reply = '';
     try {
-      if (typeof drawReply === 'function') {
-        reply = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
+      if (await isCharAIMode(c.id)) {
+        reply = await aiSoftReply(c,
+          `玩家刚给你分享了一个视频：${_vDesc}。请以角色身份回一句你看完/看到这个标题后的真实反应（可以提到标题里的具体内容或你的猜测，1~2 句，符合人设，不要问「这是什么视频」）。`,
+          () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []),
+          'videoShare', null);
       }
     } catch (e) {}
+    if (!reply) {
+      try {
+        if (typeof drawReply === 'function') {
+          reply = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
+        }
+      } catch (e) {}
+    }
     if (!reply) reply = '这个视频，我记住了。';
     const msg = {
       id: uid('msg'), charId, from: 'them', type: 'videoreply',
@@ -14369,8 +14824,8 @@ let _videoLibCache = null;
 let _videoLibCacheAt = 0;
 const _VIDEOLIB_CACHE_KEY = 'videolib_cache';
 // 20261106：视频池 URL 按环境区分——
-//   APK（Capacitor）：走线上 GitHub Pages 的 videolib.json，这样每天凌晨 3 点
-//     GitHub 抓取更新后，APP 每次打开（每天一次）就能拉到最新视频池，无需重建 APK；
+//   APK（Capacitor）：走线上 GitHub Pages 的 videolib.json，这样每天北京时间 19:00
+//     GitHub 抓取更新后（原来定在凌晨 3:00，20261204 玩家改成 19:00），APP 每次打开（每天一次）就能拉到最新视频池，无需重建 APK；
 //   网页端：走本地相对路径（与站点同源）。
 const _VIDEOLIB_URL = (window.Capacitor && window.Capacitor.getPlatform)
   ? 'https://apendasap.github.io/Daydream/js/videolib.json'
@@ -17073,9 +17528,30 @@ function _randWorldPos() {
   return { lat: +(randInt(-5800, 7400) / 100).toFixed(4), lng: +(randInt(-18000, 18000) / 100).toFixed(4) };
 }
 
-/* 随机维度：50% 留在本世界（返回 0），50% 落入第 1~11 维度 */
-function _randDim() {
+/* 20261204（玩家清单 L2）：查岗不再无条件随机「第 N 维度」。
+   以前是 50% 直接丢到 1~11 维度，于是一个普通现代人设也会出现「TA 在第 7 维度」——
+   跟人设完全打架。现在的规则：**只有人设/签名/世界书里真的写了维度设定**，
+   才允许 50% 落进维度；否则一律留在本世界（返回 0）。 */
+const _DIM_PERSONA_KWS = ['维度', '跨维', '裂隙', '平行宇宙', '平行世界', '异次元', '时空裂缝', '超维', '多维', '维度坐标'];
+function _personaHasDimension(c) {
+  try {
+    const t = [c && c.bio, c && c.sign, c && c.worldBook, c && c.worldSetting, c && c.settingText]
+      .filter(x => typeof x === 'string' && x).join(' ');
+    if (!t) return false;
+    return _DIM_PERSONA_KWS.some(k => t.includes(k));
+  } catch (e) { return false; }
+}
+/* 随机维度：人设没写维度 → 恒为本世界（0）；写了 → 50% 本世界 / 50% 第 1~11 维度 */
+function _randDim(c) {
+  if (!_personaHasDimension(c)) return 0;
   return Math.random() < 0.5 ? 0 : randInt(1, 11);
+}
+/* 20261204（玩家清单 L1）：把「位置」说成人话，同时给 AI 和卡片用 */
+function _locPhrase(loc) {
+  if (!loc) return '（没发位置）';
+  if (loc.denied) return '（没发位置，定位被拒绝）';
+  if (loc.dim >= 1) return `第 ${loc.dim} 维度（坐标不可测）`;
+  return `${loc.city || '一个说不上名字的地方'}（${loc.lat}, ${loc.lng}）`;
 }
 
 /* 两点球面距离（公里，Haversine） */
@@ -17421,15 +17897,50 @@ function showCheckinModal() {
     // —— 角色回复：随机带 / 不带自己的位置（带位置时附在角色那条回复下方） ——
     const aiOn = await isCharAIMode(currentCharId);
     const locOn = (getCharChatSettings(c) || {}).checkinLocation !== false;
-    const n = randInt(2, 3);
+    /* 20261205（玩家反馈「AI 模式下查岗一个问题出现三种答案」）：
+       AI 模式下只答一次。原来 randInt(2,3) 会对同一个问题连调 2~3 次 AI，
+       每个回答各编一套「我在做什么」，三条互相打架（修车 / 看账册 / 守面包车）。
+       字卡模式保留原来的 2~3 条随机抽卡，不动它的玩法。 */
+    const n = aiOn ? 1 : randInt(2, 3);
     // 随机挑 1 条回复作为「带位置」的那条（约 1/3 概率带位置，且受开关控制）
     const locReplyIndex = locOn && Math.random() < 0.4 ? randInt(0, n - 1) : -1;
+    /* 20261204（玩家清单 L1）：带位置的那条回复，先把位置定下来再让 AI 写
+       —— 否则 AI 只知道自己「在做某事」，不知道自己此刻在哪，也说不出地名。 */
+    let _locPack = null;
+    if (locReplyIndex >= 0) {
+      const p = _randWorldPos();
+      const dim = _randDim(c);            // 人设没写维度 → 恒为本世界
+      _locPack = { loc: { lat: p.lat, lng: p.lng, dim }, weather: null, doing: null };
+      if (dim > 0) {
+        _locPack.weather = _randWeather();
+      } else {
+        const city = await _reverseGeo(p.lat, p.lng);
+        if (city) _locPack.loc.city = city;
+        _locPack.weather = await _fetchWeather(p.lat, p.lng) || _randWeather();
+      }
+      _locPack.doing = _drawCheckinStatus();
+    }
+    /* 20261205（玩家要求：查岗也要看得到卡上的文字，图也要看得到）：
+       把「这张卡是玩家写的什么 + 玩家当时在哪/天气」作为事实喂给 AI，
+       图由 aiSoftReply 统一附上（最近 30 条消息里的图片/表情包，玩家刚发的也在内）。 */
+    const _ckCardFact = (() => {
+      const parts = [];
+      const raw = String(text || '').replace(/\s+/g, ' ').trim();
+      if (raw) parts.push(`玩家在卡片上写的是：「${raw}」`);
+      if (myLoc && myLoc.dim >= 1) parts.push(`玩家发这张卡时在第 ${myLoc.dim} 维度（坐标不可测）`);
+      else if (myLoc && !myLoc.denied) parts.push(`玩家发这张卡时所在：${myLoc.city ? myLoc.city + ' ' : ''}${myLoc.lat},${myLoc.lng}`);
+      if (myWeather) parts.push(`玩家那里的天气：${myWeather.desc || ''}${myWeather.temp != null ? ' ' + myWeather.temp + '°C' : ''}`);
+      return parts.length ? `\n【这张查岗卡上的内容（是玩家写的 / 玩家的位置，别当成你自己的）】${parts.join('；')}` : '';
+    })();
     for (let i = 0; i < n; i++) {
       let replyContent;
       if (aiOn) {
+        const _locLine2 = (i === locReplyIndex && _locPack)
+          ? `\n【你此刻所在（系统给定的事实，不要改）】${_locPhrase(_locPack.loc)}` : '';
         replyContent = await aiSoftReply(c,
-          '请以角色身份回复玩家的突击查岗：说一句你此刻正在做的具体小事（符合人设与当前时段），自然不跳戏。1 句。',
-          () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []));
+          `请以角色身份回复玩家的突击查岗：先看懂玩家在卡片上写的内容（如果有图也要看懂），再说一句你此刻正在做的具体小事（符合人设与当前时段），自然不跳戏。1 句。${_ckCardFact}${_locLine2}`,
+          () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []),
+          'checkinReply', i === locReplyIndex ? _locPack : null);
       } else {
         replyContent = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
       }
@@ -17437,18 +17948,10 @@ function showCheckinModal() {
         myMsg.content.replies = myMsg.content.replies || [];
         const entry = { who: c ? c.name : 'TA', text: replyContent };
         // 该条回复带角色位置：随机经纬度/维度 + 天气 + 状态
-        if (i === locReplyIndex) {
-          const p = _randWorldPos();
-          const dim = _randDim();
-          entry.loc = { lat: p.lat, lng: p.lng, dim };
-          if (dim > 0) {
-            entry.weather = _randWeather();
-          } else {
-            const city = await _reverseGeo(p.lat, p.lng);
-            if (city) entry.loc.city = city;
-            entry.weather = await _fetchWeather(p.lat, p.lng) || _randWeather();
-          }
-          entry.doing = _drawCheckinStatus();
+        if (i === locReplyIndex && _locPack) {
+          entry.loc = _locPack.loc;
+          entry.weather = _locPack.weather;
+          entry.doing = _locPack.doing;
         }
         myMsg.content.replies.push(entry);
         await idbPut('messages', myMsg);
@@ -17607,15 +18110,57 @@ function openCheckinReplyModal(charId, checkinMsg = null) {
       })();
     }
     miniToast('已回复查岗，TA 正在看你发来的消息…');
-    // 角色对玩家回复的应答也引用玩家这条回复，并把应答写进查岗卡片（quick：2~4 秒内及时反馈）
-    const replyMsg = await scheduleCharReply(charId, { name: playerProfile.name || '我', content: text, msgId: myMsg.id }, { quick: true }); // 20261004：带 msgId 支持点击跳回
-    if (replyMsg && checkinMsg) {
-      checkinMsg.content.replies = checkinMsg.content.replies || [];
-      checkinMsg.content.replies.push({ who: c ? c.name : 'TA', text: replyMsg.content });
-      checkinMsg.content.answered = true; // 一轮应答完成：卡片闭合，不再显示「回复查岗」（20260925i 防无限回复）
-      await idbPut('messages', checkinMsg);
-      refreshCheckinCardReplies(checkinMsg);
-    }
+    /* 20261205（玩家反馈：查岗卡片里已经回过一次，聊天里又冒出同一句）：
+       查岗卡片是「一轮闭合」的线程，角色这次应答只落进卡片，不再单独生成一条聊天消息。
+       原来这里调 scheduleCharReply，它会照常上屏一条消息，然后又把同一条塞进卡片 replies
+       ——同一句回答出现两遍。现在直接生成一句，只写卡片。 */
+    (async () => {
+      const typingId = 'typing-indicator-' + charId;
+      const clearTyping = () => { const t = document.getElementById(typingId); if (t) t.remove(); };
+      try {
+        if (currentCharId === charId && document.body.dataset.view === 'chat' && $('#chat-scroll')) {
+          const typing = document.createElement('div');
+          typing.className = 'msg-row them';
+          typing.innerHTML = `${avatarHtml(c && c.avatar, c && c.name, 'them')}<div class="msg-body"><div class="bubble typing"><span></span><span></span><span></span></div></div>`;
+          typing.id = typingId;
+          $('#chat-scroll').appendChild(typing);
+          scrollToBottom();
+        }
+        await new Promise(r => setTimeout(r, randInt(2, 4) * 1000));
+        let answer = '';
+        let aiOn2 = false;
+        try { aiOn2 = await isCharAIMode(charId); } catch (e2) {}
+        if (aiOn2) {
+          /* 20261205：卡片里这一轮的上下文也要给全——原卡文字 + 你现在这句 + 玩家位置/天气，
+             否则 AI 只看到「玩家回了你一句」，分不清哪句是玩家说的、卡是谁发的。 */
+          const _ckk = (checkinMsg && checkinMsg.content) ? checkinMsg.content : {};
+          const _fact2 = (() => {
+            const ps = [];
+            const raw = String(_ckk.text || '').replace(/\s+/g, ' ').trim();
+            if (raw) ps.push(`卡片上玩家原本写的是：「${raw}」`);
+            const l2 = _ckk.location;
+            if (l2 && l2.dim >= 1) ps.push(`玩家在卡片里处在第 ${l2.dim} 维度`);
+            else if (l2 && !l2.denied) ps.push(`玩家在卡片里的位置：${l2.city ? l2.city + ' ' : ''}${l2.lat},${l2.lng}`);
+            if (_ckk.weather) ps.push(`玩家那里的天气：${_ckk.weather.desc || ''}${_ckk.weather.temp != null ? ' ' + _ckk.weather.temp + '°C' : ''}`);
+            return ps.length ? `\n【这张查岗卡的上下文（玩家发的，别当成你自己说的）】${ps.join('；')}` : '';
+          })();
+          answer = await aiSoftReply(c,
+            `玩家在查岗卡片里回了你：「${text}」（如果玩家还发了图片/表情包，也一并看懂再回）。请以角色身份接着回一句（1~2 句，符合人设与当前时段），不要重复你刚才在卡片里已经说过的话。${_fact2}`,
+            () => drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []),
+            'checkinReply');
+        } else {
+          answer = drawReply(cards, getCharBanWords(c), c.relation || null, c.bannedGroups || []);
+        }
+        clearTyping();
+        if (answer && checkinMsg) {
+          checkinMsg.content.replies = checkinMsg.content.replies || [];
+          checkinMsg.content.replies.push({ who: c ? c.name : 'TA', text: answer });
+          checkinMsg.content.answered = true; // 一轮应答完成：卡片闭合（20260925i 防无限回复）
+          await idbPut('messages', checkinMsg);
+          refreshCheckinCardReplies(checkinMsg);
+        }
+      } catch (e) { clearTyping(); }
+    })();
   };
   $('#ckr-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#ckr-send').click(); }
@@ -17755,12 +18300,18 @@ function scheduleCharAutoHangup() {
   // 20261105：随机挂断开关 + 间隔可配置（callAutoHangup / callHangupMin~Max）
   //   角色级设置优先（getCharChatSettings 合并），默认开、20~40 分钟随机挂断窗口
   let hangupOn = true, hangLo = 20, hangHi = 40;
+  /* 20261204：挂断触发方式与「来电触发方式」是两个完全独立的分类，各管各的，互不影响。
+     这里只读 callHangupMode / callHangupChance，跟来电的 callTriggerMode / callChance 无任何耦合。 */
+  let hangMode = 'interval', hangPct = 20;
   try {
     const cs = (ca.c && typeof getCharChatSettings === 'function') ? getCharChatSettings(ca.c) : {};
     if (cs.callAutoHangup === false) hangupOn = false;
     const lo = parseInt(cs.callHangupMin, 10), hi = parseInt(cs.callHangupMax, 10);
     if (Number.isFinite(lo) && lo > 0) hangLo = lo;
     if (Number.isFinite(hi) && hi > 0) hangHi = hi;
+    if (cs.callHangupMode === 'chance') hangMode = 'chance';
+    const hp = parseFloat(cs.callHangupChance);
+    if (Number.isFinite(hp)) hangPct = Math.max(0, Math.min(100, hp));
   } catch (e) {}
   if (!hangupOn) return; // 关闭随机挂断：不调度，通话由玩家手动挂断
   // 用「绝对截止时间」+「每 8 分钟检查一次」的方式，避免单次超长 setTimeout 在后台被冻结后
@@ -17786,10 +18337,13 @@ function scheduleCharAutoHangup() {
           } catch (e) {} finally { ca.charHangupAiBusy = false; }
         }
       }
-      // ② 超过随机截止时间 → 掷一次硬币：挂 / 不挂
-      //    20261110 用户定案：**完完全全随机**，不记历史、不设「连续 N 次」上限。
-      //    不挂就把截止时间重排到下一个随机窗口，继续陪聊。
-      if (now >= (ca.charHangupDeadline || deadline)) {
+      // ② 判定是否挂断 —— 两种触发方式互斥（属于「挂断」自己的分类，与来电用哪种模式无关）
+      if (hangMode === 'chance') {
+        // 概率模式：每次检查（8 分钟）按设定百分比掷一次，抽中即挂断；不设截止时间、不再掷硬币
+        if (hangPct > 0 && Math.random() * 100 < hangPct) { await ca.charHangup(''); return; }
+      } else if (now >= (ca.charHangupDeadline || deadline)) {
+        // 间隔模式（默认）：到随机区间终点后掷一次硬币；不挂就把截止时间重排到下一个区间继续陪聊
+        // 20261110 用户定案：**完完全全随机**，不记历史、不设「连续 N 次」上限。
         if (Math.random() < 0.5) { await ca.charHangup(''); return; }
         ca.charHangupDeadline = Date.now() + randInt(lo2, hi2) * 60 * 1000;
       }
@@ -17832,6 +18386,28 @@ async function aiDecideHangup(ca) {
   } catch (e) {
     return { hangup: false, reason: '' };
   }
+}
+
+/* 20261204：就地刷新一条通话记录——挂断后把「通话中…」换成「未接听 / 通话时长」。
+   行是 appendMessage 建的，带 data-msgid；有旧行先删再补，没有就直接补一条。 */
+function bmRefreshCallMsg(m) {
+  try {
+    if (!m || !m.id) return;
+    const old = document.querySelector('.msg-row[data-msgid="' + m.id + '"]');
+    if (old) old.remove();
+    // 20261204（L6 补充）：虚拟滚动窗口里这条记录在「通话开始」时已经 push 过一次，
+    // 重新 append 会让 _chatWin.all 出现同 id 的重复项——上下滑动触发窗口重绘时
+    // 就会看到两条一模一样的通话记录。先把旧的同 id 项摘掉，再交给 appendMessage 补回。
+    try {
+      if (window._chatWin && Array.isArray(_chatWin.all)) {
+        for (let i = _chatWin.all.length - 1; i >= 0; i--) {
+          const it = _chatWin.all[i];
+          if (it && it.id === m.id) _chatWin.all.splice(i, 1);
+        }
+      }
+    } catch (e2) {}
+    if (typeof appendMessage === 'function') appendMessage(m, false);
+  } catch (e) {}
 }
 
 function openCallScreen(c, kind, duration, msg, opts = {}) {
@@ -17900,6 +18476,16 @@ function openCallScreen(c, kind, duration, msg, opts = {}) {
     _callActions = null;
     closeCallLayer(); // 20260929bm：只关通话层，玩家正在用的功能弹窗原样保留
     try { await idbPut('messages', msg); } catch (e) {}
+    /* 20261204（玩家清单 L6）：挂断/拒接之后，聊天里那条通话记录必须立刻变成
+       「未接听 / 通话时长 xx」，不是一直停在「通话中…」。
+       以前只写库不刷界面：呼出那条是通话开始时插进 DOM 的，挂断后永远不会更新；
+       来电被拒的那条则根本没插进 DOM —— 玩家挂完电话回到聊天，什么都看不到。 */
+    try {
+      if (currentCharId === msg.charId && document.body.dataset.view === 'chat') {
+        bmRefreshCallMsg(msg);
+      }
+      if (typeof renderChatList === 'function') renderChatList();
+    } catch (e) {}
   };
 
   // 20261030：角色主动挂断——挂断 + 聊天页发「对方已挂断」小圆垫片 + 系统通知。
@@ -19067,6 +19653,27 @@ function showToast(message) { miniToast(message); }
 /* ---------- 顶部横幅提示（20260929au）：长条形，从顶部滑入，队列顺序展示，不挤占页面 ---------- */
 let _bannerQueue = [];
 let _bannerBusy = false;
+/* 20261221d：顶部横幅必须避让当前页顶部导航栏（各页 .topbar 高度不同，不能写死）——
+   横幅贴在导航栏底边下方，不再盖住导航栏按钮；找不到 topbar 才贴顶。 */
+function _positionTopBanner(el) {
+  if (!el) return;
+  try {
+    const tb = document.querySelector('.view.active > .topbar');
+    let top = 0;
+    if (tb) {
+      const r = tb.getBoundingClientRect();
+      if (r.height > 0) top = Math.ceil(r.bottom);
+    }
+    el.style.top = top + 'px';
+  } catch (e) { el.style.top = '0px'; }
+}
+try {
+  window.addEventListener('resize', () => {
+    const el = document.getElementById('top-banner');
+    if (el && el.classList.contains('show')) _positionTopBanner(el);
+  });
+} catch (e) {}
+
 function showTopBanner(html, opts = {}) {
   // 20260929be 细则五「终极降级」：低端机不弹顶部横幅（保滑动丝滑），只留红点角标
   if (opts.canDegrade !== false && isLowEndDevice()) return;
@@ -19084,6 +19691,7 @@ function showTopBanner(html, opts = {}) {
       document.body.appendChild(el);
     }
     el.innerHTML = item.html;
+    _positionTopBanner(el);
     el.classList.add('show');
     if (item.charId || item.groupId || item.gotoChatlist) {
       el.style.cursor = 'pointer';
@@ -19202,8 +19810,8 @@ function _inNonChatPage() {
    到点后随机抽 1~N 条字卡（逗号分隔）+ 随机若干 emoji + 表情包（图片）最多 1 张，
    拼成一条消息直接上屏（无打字动画）。字卡条数区间读聊天设置 multiCardCountMin/Max（钳 1~10）。
    表情包最多一张（像带图消息）；emoji 可随机组合多个。 */
-async function _sendMultiCardCombo(c, s) {
-  if (!c || !c.id) return;
+async function _sendMultiCardCombo(c, s, taskId = null) {
+  if (!c || !c.id) return null;
   const lo = Math.min(10, Math.max(1, parseInt(s.multiCardCountMin, 10) || 1));
   const hi = Math.min(10, Math.max(1, parseInt(s.multiCardCountMax, 10) || 3));
   const cntMin = Math.min(lo, hi), cntMax = Math.max(lo, hi);
@@ -19228,8 +19836,8 @@ async function _sendMultiCardCombo(c, s) {
   let text = cardsList.join('，');
   if (emojis.length) text = text ? (text + ' ' + emojis.join('')) : emojis.join('');
   if (!text) text = '想你了'; // 兜底：字卡与 emoji 都为空
-  // 先发文本消息（字卡+emoji）
-  await deliverCharMessage(c, text, 'text');
+  // 先发文本消息（字卡+emoji）：带 taskId 时落库记录 taskId，供后台任务查重；返回值供确认落库成功
+  const res = await deliverCharMessage(c, text, 'text', null, taskId || null);
   // 表情包（图片）最多 1 张，作为独立带图消息紧随其后（像微信带图一起发）
   if (Math.random() < 0.5) {
     try {
@@ -19242,6 +19850,24 @@ async function _sendMultiCardCombo(c, s) {
       }
     } catch (e) {}
   }
+  return res;
+}
+
+/* 给系统通知用的正文摘要：文本消息直接用内容；卡片对象按类型提取可读文字（兜底「（卡片消息）」） */
+function _notifyBodyOf(type, content) {
+  if (typeof content === 'string') return content;
+  const o = (content && typeof content === 'object') ? content : {};
+  if (type === 'checkin') return o.text || '（查岗卡片）';
+  if (type === 'selfAdjust') return o.done ? '[改好了] 数值修改已完成' : ('[数值修改申请]' + (o.summary ? ' ' + o.summary : ''));
+  if (type === 'cardDelete') {
+    return o.action === 'remove'
+      ? ('[放出禁词] ' + (o.n || 0) + ' 张又能抽到了')
+      : ('[移进禁词] ' + (o.n || 0) + ' 张，7 天内可撤销');
+  }
+  for (const k of ['text', 'title', 'caption', 'question', 'summary', 'desc', 'name']) {
+    if (typeof o[k] === 'string' && o[k].trim()) return o[k].trim().slice(0, 90);
+  }
+  return '（卡片消息）';
 }
 
 /* 统一投递：角色发给玩家的消息（text/查岗等）——他访客消息不进当前聊天页 */
@@ -19287,8 +19913,10 @@ async function deliverCharMessage(c, content, type = 'text', extra = null, taskI
     if (shouldDingFor(c)) playDing();
     // 20261002cp：查岗/普通消息分标题——查岗显示「xx 发起了突击查岗」，普通消息仍显示内容
     bmDiag('deliver_notify', { charId: c.id, type, kind: (type === 'checkin' ? 'checkin' : undefined) });
-    if (type === 'checkin') await notifyIncoming(c, typeof content === 'string' ? content : '（查岗卡片）', c.name + ' 发起了突击查岗', 'checkin');
-    else await notifyIncoming(c, typeof content === 'string' ? content : '（卡片消息）'); // 20260929bi：收敛到统一通知出口（含挂后台）
+    /* 20261216：卡片类消息（禁词清单/数值修改/查岗等）通知体也给出可读摘要，不再一律「（卡片消息）」 */
+    const _nb = _notifyBodyOf(type, content);
+    if (type === 'checkin') await notifyIncoming(c, _nb, c.name + ' 发起了突击查岗', 'checkin');
+    else await notifyIncoming(c, _nb); // 20260929bi：收敛到统一通知出口（含挂后台）
   } catch (e) { bmDiag('deliver_notify_error', { charId: c && c.id, taskId, err: String(e && e.message || e) }); }
 
   // ③ 落库已成功（无论通知成败）
@@ -22765,6 +23393,38 @@ function _fitOneBubble(b) {
   b.style.width = Math.ceil(maxLine + padL + padR + bdL + bdR + 2) + 'px';
 }
 
+/* 20261204：气泡宽度「一次性到位」
+   玩家反馈：「气泡应该在发出前就按要发的文字裁好，不要先闪一下那个很长的状态」。
+   原理：宽度由 _fitOneBubble 量出「最长那一行」，而它以前只挂在 120ms 防抖的
+   MutationObserver 上 —— 首帧必然先按 CSS 的 max-content（≈ 整行宽）画出来，
+   下一帧才被改窄，所以玩家会看到「先撑满、再缩回」的闪动。
+   现在改成：消息插进 DOM 的同一帧里同步量、同步设宽。同一帧内浏览器还没绘制，
+   这个中间态根本不会被画出来。
+   appendMessage 走 fragment（重建聊天页时批量拼装）的阶段量不到尺寸，
+   就先打一个待办标记，等 fragment 一次性挂上后由 bmFitPendingBubbles 统一补量。 */
+function bmFitBubbleOfRow(row) {
+  if (!row) return;
+  try {
+    if (!document.body.classList.contains('bubble-line-oneline')) return;
+    const b = row.querySelector('.bubble');
+    if (!b) return;
+    if (!row.isConnected) { row.dataset.bmFitPending = '1'; return; }
+    _fitOneBubble(b);
+  } catch (e) {}
+}
+function bmFitPendingBubbles(root) {
+  if (!root) return;
+  try {
+    if (!document.body.classList.contains('bubble-line-oneline')) return;
+    const rows = root.querySelectorAll('.msg-row[data-bm-fit-pending]');
+    for (const r of rows) {
+      delete r.dataset.bmFitPending;
+      const b = r.querySelector('.bubble');
+      if (b) _fitOneBubble(b);
+    }
+  } catch (e) {}
+}
+
 let _fitToken = 0;
 function scheduleBubbleFit() {
   // 只在这一档生效；其它档把之前量出来的宽度清掉，回到纯 CSS
@@ -23075,9 +23735,24 @@ function chatSettingsHtml(s, title, subtitle, isPerChar = false) {
         <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">触发概率</span>
         <input class="input" type="number" min="0.1" max="6" step="0.1" value="${s.eventGazeChance ?? 1.2}" id="cs-event-gaze-pct" style="width:84px;">
         <span style="font-size:13px;color:var(--text-tertiary);">%</span>
-        <span style="font-size:11.5px;color:var(--text-tertiary);">每次 TA 回完话后掷一次</span>
+        <span style="font-size:11.5px;color:var(--text-tertiary);">每次 TA 回完话 / 主动发消息后掷一次</span>
       </div>
-      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">屏幕暗下来，只剩一双一直看着你的眼睛，你要回一句话它才慢慢退开。可调 0.1%～6%（上限始终低于「允许撤回消息」的 12%）。关掉就不再出现。</div>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">屏幕暗下来，只剩一双一直看着你的眼睛，你要回一句话它才慢慢退开。可调 0.1%～6%（上限始终低于「允许撤回消息」的 12%）。角色主动发消息时也会按这个概率掷一次目光。关掉就不再出现。</div>
+    </div>
+
+    <!-- 20261221：紧挨着「目光」的拉回开关。开着时目光触发会把玩家从任何软件拉回《白日梦》一次；
+         每次触发只拉一次，下次再触发仍会拉回。 -->
+    <div class="field">
+      <label style="display:flex;align-items:center;justify-content:space-between;">
+        <span>目光 · 触发时拉回</span>
+        <input type="checkbox" id="cs-event-gaze-pull" ${s.eventGazePullBack !== false ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--purple);">
+      </label>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">开启后：目光触发时，无论你正在用哪个软件，都会把《白日梦》强制拉到前台一次，让你看见那双眼睛。每次触发只拉一次（退出去了不会再反复拉）；下次再触发目光会再拉回。需要悬浮窗权限（后台拉回靠它拿到系统豁免）。关掉后目光只在软件内出现，不再拉回。</div>
+      <!-- 20261221b：悬浮窗权限状态 + 申请入口（拉回依赖 SYSTEM_ALERT_WINDOW；未授权时拉回不会生效） -->
+      <div style="display:flex;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+        <span id="cs-gaze-overlay-status" style="font-size:11.5px;color:var(--text-tertiary);">悬浮窗权限：查询中…</span>
+        <button class="btn" id="cs-gaze-overlay-ask" style="padding:3px 12px;font-size:12px;display:inline-block;">申请悬浮窗权限</button>
+      </div>
     </div>
     </section>
 
@@ -23156,7 +23831,26 @@ function chatSettingsHtml(s, title, subtitle, isPerChar = false) {
         <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">每日上限（0=不限制）</span>
         <input class="input" type="number" min="0" max="99" value="${s.callDailyLimit ?? 0}" id="cs-call-limit" style="width:80px;">
       </div>
-      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">开启后访客会随机向你发起视频/语音通话（5.8），你可接听、拒绝或未接听。默认不限次数，可设每日上限</div>
+      <!-- 20261204：来电触发方式（随机固定间隔 / 概率触发，二选一）。
+           注意：这一组只属于「来电」，跟下面「随机挂断」的触发方式是两个独立分类，互不相干。 -->
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:12px;">触发方式（二选一）</div>
+      <div style="display:flex;gap:8px;margin-top:6px;" id="cs-call-mode">
+        <button class="btn cs-call-mode-btn" data-mode="interval" style="padding:7px 13px;font-size:12px;flex:1;">随机固定间隔</button>
+        <button class="btn cs-call-mode-btn" data-mode="chance" style="padding:7px 13px;font-size:12px;flex:1;">概率触发</button>
+      </div>
+      <div id="cs-call-interval-wrap" style="display:flex;gap:10px;align-items:center;margin-top:10px;">
+        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">间隔区间</span>
+        <input class="input" type="number" min="1" max="1440" value="${parseInt(s.callIntervalMin, 10) || 30}" id="cs-call-interval-min" style="width:80px;" title="最小间隔（分钟）">
+        <span style="font-size:13px;color:var(--text-tertiary);">～</span>
+        <input class="input" type="number" min="1" max="1440" value="${parseInt(s.callIntervalMax, 10) || 240}" id="cs-call-interval-max" style="width:80px;" title="最大间隔（分钟）">
+        <span style="font-size:12px;color:var(--text-tertiary);">分钟</span>
+      </div>
+      <div id="cs-call-chance-wrap" style="display:flex;gap:10px;align-items:center;margin-top:10px;">
+        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">每次判定</span>
+        <input class="input" type="number" min="0" max="100" step="0.1" value="${s.callChance ?? 1}" id="cs-call-chance" style="width:84px;" title="每次判定的来电概率（%）">
+        <span style="font-size:13px;color:var(--text-tertiary);">% 概率来电</span>
+      </div>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;" id="cs-call-mode-hint">访客随机来电的触发方式。开启需先在「互动」面板打开「访客随机来电」开关</div>
     </div>
 
     <div class="field">
@@ -23279,29 +23973,30 @@ function chatSettingsHtml(s, title, subtitle, isPerChar = false) {
 
     <div class="field">
       <label style="display:flex;align-items:center;justify-content:space-between;">
-        <span>随机来电间隔（分钟）</span>
-      </label>
-      <div style="display:flex;gap:10px;align-items:center;margin-top:8px;">
-        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">区间</span>
-        <input class="input" type="number" min="1" max="1440" value="${parseInt(s.callIntervalMin, 10) || 30}" id="cs-call-interval-min" style="width:80px;" title="最小间隔（分钟）">
-        <span style="font-size:13px;color:var(--text-tertiary);">～</span>
-        <input class="input" type="number" min="1" max="1440" value="${parseInt(s.callIntervalMax, 10) || 240}" id="cs-call-interval-max" style="width:80px;" title="最大间隔（分钟）">
-      </div>
-      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">访客随机来电的间隔（随机固定区间）。需先在「互动」面板打开「访客随机来电」开关，这里只调来电的间隔区间，默认 30～240 分钟</div>
-    </div>
-
-    <div class="field">
-      <label style="display:flex;align-items:center;justify-content:space-between;">
         <span>随机挂断通话</span>
         <input type="checkbox" id="cs-call-auto-hangup" ${s.callAutoHangup !== false ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--purple);">
       </label>
-      <div style="display:flex;gap:10px;align-items:center;margin-top:8px;">
-        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">挂断间隔（分钟）</span>
+      <!-- 20261204：挂断触发方式（随机固定区间 / 概率触发，二选一）。
+           这是「挂断」自己的分类，与上面「随机来电」的触发方式互不相干——
+           来电可以用概率、挂断仍用固定区间，反之亦然。 -->
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:12px;">触发方式（二选一）</div>
+      <div style="display:flex;gap:8px;margin-top:6px;" id="cs-call-hangup-mode">
+        <button class="btn cs-call-hangup-mode-btn" data-mode="interval" style="padding:7px 13px;font-size:12px;flex:1;">随机固定区间</button>
+        <button class="btn cs-call-hangup-mode-btn" data-mode="chance" style="padding:7px 13px;font-size:12px;flex:1;">概率触发</button>
+      </div>
+      <div id="cs-call-hangup-interval-wrap" style="display:flex;gap:10px;align-items:center;margin-top:10px;">
+        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">挂断区间</span>
         <input class="input" type="number" min="1" max="720" value="${parseInt(s.callHangupMin, 10) || 20}" id="cs-call-hangup-min" style="width:80px;" title="最小挂断间隔（分钟）">
         <span style="font-size:13px;color:var(--text-tertiary);">～</span>
         <input class="input" type="number" min="1" max="720" value="${parseInt(s.callHangupMax, 10) || 40}" id="cs-call-hangup-max" style="width:80px;" title="最大挂断间隔（分钟）">
+        <span style="font-size:12px;color:var(--text-tertiary);">分钟</span>
       </div>
-      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">通话接通后，角色会在这个随机区间内「有事挂断」（模拟真人自然挂断）。AI 模式下由 AI 按人设+生活轨迹判定何时挂断（带理由），字卡模式走随机兜底。关闭则通话由你手动挂断。默认 20～40 分钟</div>
+      <div id="cs-call-hangup-chance-wrap" style="display:flex;gap:10px;align-items:center;margin-top:10px;">
+        <span style="font-size:13px;color:var(--text-secondary);white-space:nowrap;">每次判定</span>
+        <input class="input" type="number" min="0" max="100" step="0.1" value="${s.callHangupChance ?? 20}" id="cs-call-hangup-chance" style="width:84px;" title="每次判定的挂断概率（%）">
+        <span style="font-size:13px;color:var(--text-tertiary);">% 概率挂断</span>
+      </div>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;" id="cs-call-hangup-mode-hint">通话接通后，角色会按所选方式「有事挂断」（模拟真人自然挂断）。AI 模式下仍由 AI 按人设+生活轨迹判定是否该挂断（带理由）。关闭则通话由你手动挂断</div>
     </div>
     </section>
 
@@ -23842,6 +24537,7 @@ function bindChatSettings(s, onSave, tcChar) {
       });
     }
     tcPersist('multiCardOn', on);
+    if (!on) { for (const k in _multiCardUntil) delete _multiCardUntil[k]; try { _multiCardNextSave(); } catch (e) {} }
     miniToast(on ? '多字卡组合回复已开启' : '多字卡组合回复已关闭');
   };
   // 条数区间 + 间隔区间：change 时立即落库并钳制（1~10 条 / 1~720 分钟，min>max 自动对调）
@@ -23870,8 +24566,9 @@ function bindChatSettings(s, onSave, tcChar) {
       mcIvMinEl.value = String(lo); mcIvMaxEl.value = String(hi);
       tcPersist('multiCardIntervalMin', lo);
       tcPersist('multiCardIntervalMax', hi);
-      // 区间变更即时清空所有角色调度，让新区间立即生效
+      // 区间变更即时清空所有角色调度（并落库清空），让新区间立即生效
       for (const k in _multiCardUntil) delete _multiCardUntil[k];
+      try { _multiCardNextSave(); } catch (e) {}
       miniToast('多字卡组合间隔已设为 ' + lo + '～' + hi + ' 分钟');
     };
     mcIvMinEl.onchange = applyIv;
@@ -24379,6 +25076,44 @@ function bindChatSettings(s, onSave, tcChar) {
     ciMaxEl.onchange = applyCi;
   }
 
+  /* 20261204：来电 / 挂断的触发方式按钮组。
+     组内二选一（随机固定间隔 / 概率触发），两组完全独立、互不相干：
+     来电可以选概率、挂断仍用固定区间，反之亦然。
+     切换时只改显隐与高亮，不重置对方那一组的任何值。 */
+  const bindCallModeGroup = (groupId, btnClass, modeKey, iWrapId, cWrapId, hintId, hintTexts) => {
+    const btns = $$('#' + groupId + ' .' + btnClass);
+    if (!btns || !btns.length) return;
+    const refresh = () => {
+      const cur = s[modeKey] === 'chance' ? 'chance' : 'interval';
+      btns.forEach(b => {
+        const active = (b.dataset.mode || 'interval') === cur;
+        b.style.outline = active ? '2px solid var(--purple-soft)' : 'none';
+        b.style.background = active ? 'var(--purple-soft)' : '';
+        b.style.color = active ? '#141019' : '';
+        b.style.fontWeight = active ? '600' : '400';
+      });
+      const iw = $('#' + iWrapId), cw = $('#' + cWrapId), hint = $('#' + hintId);
+      if (iw) iw.style.display = cur === 'interval' ? 'flex' : 'none';
+      if (cw) cw.style.display = cur === 'chance' ? 'flex' : 'none';
+      if (hint && hintTexts) hint.textContent = hintTexts[cur] || hintTexts.interval || '';
+    };
+    refresh();
+    btns.forEach(b => {
+      b.onclick = () => {
+        s[modeKey] = b.dataset.mode === 'chance' ? 'chance' : 'interval';
+        refresh();
+      };
+    });
+  };
+  bindCallModeGroup('cs-call-mode', 'cs-call-mode-btn', 'callTriggerMode', 'cs-call-interval-wrap', 'cs-call-chance-wrap', 'cs-call-mode-hint', {
+    interval: '按右侧区间随机定一个时刻来电。选「概率触发」则完全不看区间，改成按百分比随机判定。',
+    chance: '每次心跳（前台约 15 秒、后台约 60 秒）按上方百分比掷一次，抽中即来电，不看间隔区间。例如 1% ≈ 平均 25 分钟一通。'
+  });
+  bindCallModeGroup('cs-call-hangup-mode', 'cs-call-hangup-mode-btn', 'callHangupMode', 'cs-call-hangup-interval-wrap', 'cs-call-hangup-chance-wrap', 'cs-call-hangup-mode-hint', {
+    interval: '通话接通后，在右侧区间随机定一个时刻，到点掷硬币决定挂断；不挂则重排到下一个区间。',
+    chance: '每次检查（约 8 分钟）按上方百分比掷一次，抽中即挂断，不看区间。例如 20% ≈ 平均 40 分钟挂断。'
+  });
+
   // 20260929bk：悬浮窗2号模式选择（软件内 / 其他应用上）——全局与访客级都渲染
   const f2ModeBtns = $$('#cs-float2-mode .float2-mode-btn');
   const refreshF2ModeUI = () => {
@@ -24578,6 +25313,22 @@ function bindChatSettings(s, onSave, tcChar) {
   // 20261001cn：悬浮窗权限申请按钮（SYSTEM_ALERT_WINDOW，安装版跳系统设置页）
   const oAsk = $('#cs-overlay-ask');
   if (oAsk) oAsk.onclick = () => { requestOverlayPermission(); };
+  // 20261221b：目光拉回依赖悬浮窗权限 —— 显示授权状态 + 申请按钮（从系统设置页返回后自动刷新）
+  const gStatus = $('#cs-gaze-overlay-status');
+  const syncGazeOverlayStatus = () => {
+    if (!gStatus) return;
+    if (!bmOverlayNative()) { gStatus.textContent = '悬浮窗权限：安装版可用（网页版不适用）'; return; }
+    gStatus.textContent = '悬浮窗权限：查询中…';
+    bmOverlayCheckPermission().then(g => {
+      gStatus.textContent = g ? '悬浮窗权限：已授权 ✓' : '悬浮窗权限：未授权（拉回不会生效，请点右侧申请）';
+    });
+  };
+  if (gStatus) syncGazeOverlayStatus();
+  const gAsk = $('#cs-gaze-overlay-ask');
+  if (gAsk) gAsk.onclick = () => {
+    try { window.addEventListener('focus', syncGazeOverlayStatus, { once: true }); } catch (e) {}
+    requestOverlayPermission().then(() => setTimeout(syncGazeOverlayStatus, 1200));
+  };
   // 20261105：使用情况访问（锁机权限）申请按钮 + 状态；位置权限申请按钮 + 状态
   const uStatus = $('#cs-usage-status');
   const syncUsageStatus = () => {
@@ -24790,6 +25541,19 @@ function bindChatSettings(s, onSave, tcChar) {
       if (chLo > chHi) { const t = chLo; chLo = chHi; chHi = t; }
       s.callHangupMin = chLo; s.callHangupMax = chHi;
     }
+    // 20261204：两组触发方式各自独立（来电 / 挂断互不相干），概率值各自保存
+    const callPctEl = $('#cs-call-chance');
+    if (callPctEl) {
+      const v = parseFloat(callPctEl.value);
+      s.callChance = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 1;
+    }
+    const hangPctEl = $('#cs-call-hangup-chance');
+    if (hangPctEl) {
+      const v = parseFloat(hangPctEl.value);
+      s.callHangupChance = Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 20;
+    }
+    if (s.callTriggerMode !== 'chance') s.callTriggerMode = 'interval';
+    if (s.callHangupMode !== 'chance') s.callHangupMode = 'interval';
     const letterLimitEl = $('#cs-letter-limit');
     if (letterLimitEl) s.lettersDailyLimit = Math.min(5, Math.max(0, parseInt(letterLimitEl.value, 10) || 0));
     const lettersEl = $('#cs-letters');
@@ -24831,6 +25595,21 @@ function bindChatSettings(s, onSave, tcChar) {
     if (eyEl) s.eventYinyuan = eyEl.checked;
     const egEl = $('#cs-event-gaze');
     if (egEl) s.eventGaze = egEl.checked;
+    /* 20261221：目光触发时拉回前台开关（与目光同面板，默认开）。 */
+    const egPullEl = $('#cs-event-gaze-pull');
+    if (egPullEl) {
+      s.eventGazePullBack = egPullEl.checked;
+      /* 20261221d：打开「目光 · 触发时拉回」并保存时，主动确认手机系统悬浮窗权限
+         （SYSTEM_ALERT_WINDOW，后台拉回靠它拿系统豁免）；未授权立刻引导去系统设置授权，
+         避免玩家开了开关却因没权限拉不回来。 */
+      if (egPullEl.checked && window.Capacitor) {
+        setTimeout(() => {
+          try {
+            bmOverlayCheckPermission().then(g => { if (!g) requestOverlayPermission(); }).catch(() => {});
+          } catch (e) {}
+        }, 350);
+      }
+    }
     /* 20261114：两事件的触发概率（存百分数）。上限 6%（用户定案，严小于角色撤回的 12%），
        前端输入框已限 max=6，这里再夹一次，防手输/粘贴绕过。0 或非法 → 回默认值。 */
     const eypEl = $('#cs-event-yinyuan-pct');
@@ -24888,7 +25667,7 @@ async function showCharChatSettingsModal(c) {
   bindChatSettings(s, async () => {
     // 把与全局不同的字段写回角色，继承的字段从全局取
     c.chatSettings = c.chatSettings || {};
-    for (const k of ['minDelay','maxDelay','proactive','proactiveMin','proactiveRandMin','proactiveRandMax','proactiveRandom','proactiveCheckin','checkinDailyLimit','randomCall','callDailyLimit','callIntervalMin','callIntervalMax','callAutoHangup','callHangupMin','callHangupMax','randomPacket','overclockProactive','skipOverclockAnim','soundOn','soundName','customSound','allowRecall','muteNotifications','charPoke','lettersEnabled','lettersDailyLimit','eventYinyuan','eventGaze','eventYinyuanChance','eventGazeChance','allowFloat2','float2Mode','charUsePlayerEmojis','typecardOn','typecardMode','typecardSpeed','typecardCoherence','typecardCards','typecardSummon','multiCardOn','multiCardCountMin','multiCardCountMax','multiCardIntervalMin','multiCardIntervalMax','musicFloatOn','musicAuto','musicAutoMin','musicAutoMax','musicInvite','musicInviteMin','musicInviteMax','musicSwap','musicSwapMin','musicSwapMax','musicPeek','musicPeekMin','musicPeekMax','earListenMin','earListenMax','charCollectMin','charCollectMax','videoAuto','videoAutoMin','videoAutoMax','musicActionStyle','musicModeSwitch','musicModeSwitchMin','musicModeSwitchMax','musicBgAllow','seasonCareGapMin','seasonCareGapMax','seasonCardGapMin','seasonCardGapMax','seasonAiGapMin','seasonAiGapMax','seasonLoveGapMin','seasonLoveGapMax']) {
+    for (const k of ['minDelay','maxDelay','proactive','proactiveMin','proactiveRandMin','proactiveRandMax','proactiveRandom','proactiveCheckin','checkinDailyLimit','randomCall','callDailyLimit','callIntervalMin','callIntervalMax','callAutoHangup','callHangupMin','callHangupMax','callTriggerMode','callChance','callHangupMode','callHangupChance','randomPacket','overclockProactive','skipOverclockAnim','soundOn','soundName','customSound','allowRecall','muteNotifications','charPoke','lettersEnabled','lettersDailyLimit','eventYinyuan','eventGaze','eventYinyuanChance','eventGazeChance','eventGazePullBack','allowFloat2','float2Mode','charUsePlayerEmojis','typecardOn','typecardMode','typecardSpeed','typecardCoherence','typecardCards','typecardSummon','multiCardOn','multiCardCountMin','multiCardCountMax','multiCardIntervalMin','multiCardIntervalMax','musicFloatOn','musicAuto','musicAutoMin','musicAutoMax','musicInvite','musicInviteMin','musicInviteMax','musicSwap','musicSwapMin','musicSwapMax','musicPeek','musicPeekMin','musicPeekMax','earListenMin','earListenMax','charCollectMin','charCollectMax','videoAuto','videoAutoMin','videoAutoMax','musicActionStyle','musicModeSwitch','musicModeSwitchMin','musicModeSwitchMax','musicBgAllow','seasonCareGapMin','seasonCareGapMax','seasonCardGapMin','seasonCardGapMax','seasonAiGapMin','seasonAiGapMax','seasonLoveGapMin','seasonLoveGapMax']) {
       if (s[k] !== chatSettings[k]) c.chatSettings[k] = s[k];
       else delete c.chatSettings[k];
     }
@@ -25575,7 +26354,7 @@ function showDataCatModal(id) {
       ${btn('btn-export', '导出全局数据（.ocdata）', '<i data-icon="download" data-size="15"></i>')}
       ${btn('btn-import', '导入全局数据（.ocdata）', '<i data-icon="upload" data-size="15"></i>')}
       <div style="font-size:12px;color:var(--text-tertiary);line-height:1.85;margin:2px 0 4px;padding:10px 12px;background:var(--bg-elevated-2);border-radius:10px;">
-        <b style="color:var(--text);">全局备份包含</b>：角色卡（含每个角色的聊天背景图）、聊天记录、玩家表情包、<b style="color:var(--text);">字卡（自定义字卡与字卡分组）</b>、记忆宫殿、书信、世界树、记事簿、朋友圈、纪念日、问卷、<b style="color:var(--text);">问卷库（预存题库）</b>、超频礼物柜、<b style="color:var(--text);">经期潮汐、通话背景图、全局色彩与毛玻璃档位</b>、<b style="color:var(--text);">音乐库（歌名/歌单/收藏/音源设置）</b>、<b style="color:var(--text);">番茄钟结算记录</b>，以及聊天气泡颜色 / 自定义 CSS 等美化与各项设置。<br>
+        <b style="color:var(--text);">全局备份包含</b>：角色卡（含每个角色的聊天背景图）、聊天记录、玩家表情包、<b style="color:var(--text);">字卡（自定义字卡与字卡分组）</b>、记忆宫殿、书信、世界树、<b style="color:var(--text);">关系网（星图里单独添加的角色、世界观阵营树、角色分类）</b>、记事簿、朋友圈、纪念日、问卷、<b style="color:var(--text);">问卷库（预存题库）</b>、超频礼物柜、<b style="color:var(--text);">经期潮汐、通话背景图、全局色彩与毛玻璃档位</b>、<b style="color:var(--text);">音乐库（歌名/歌单/收藏/音源设置）</b>、<b style="color:var(--text);">番茄钟结算记录</b>，以及聊天气泡颜色 / 自定义 CSS 等美化与各项设置。<br>
         <b style="color:var(--text);">四季数据可选</b>：导出时可以勾选「连四季一起打包」，勾了会一起写进<b style="color:var(--text);">同一个文件</b>（不压缩），导入时自动分成全局包与四季包一起导入，四季只合并、不覆盖。四季照片体积较大，也可以平时在「四季数据」里单独导。<br>
         <b style="color:var(--text);">不包含</b>（需在对应分类里单独导出）：音乐<b style="color:var(--text);">音频文件本体</b>（本地歌曲恢复后要重新选一次文件）。<br>
         另外<b style="color:var(--text);">两处按设计不备份</b>：AI 接口配置、占卜接口地址——换机或重装后需要重新填写；角色每日日程表会在次日自动重新生成。
@@ -26864,8 +27643,11 @@ async function doImport(data, mode = 'overwrite', onStage = null, readImageV4 = 
       const ocAnimKeys = new Set(['oc_seen', 'oc_unlocked', 'oc_surpriseUnlocked']);
       for (const [k, v] of Object.entries(data.settings)) {
         if (replayOc && ocAnimKeys.has(k)) continue; // 重复触发模式：跳过写入触发标记
+        if (k === 'relmapLocal') continue; // 20261219a：关系网 localStorage 数据不进 kv，下面单独写回
         if (v !== null && v !== undefined) await setSetting(k, v);
       }
+      /* 20261219a：关系网数据写回 localStorage（覆盖=以包为准；合并=本地为主、包里补缺） */
+      restoreRelmapLocal(data.settings && data.settings.relmapLocal, mode);
     }
     /* P9 收尾：包内没有有效接口配置 → 把本机原来的写回（本机原本没有就保持没有，不造空对象） */
     for (const k of Object.keys(_keepLocalCfg)) {
@@ -27418,8 +28200,11 @@ async function bmRestoreApply(data, onStage = null) {
          补回本机值时也要跳过它，否则等于用这台机器的旧设置把包里的数据又盖回去。 */
       packKvKeys.add(k);
       if (replay && ocKeys.has(k)) continue;
+      if (k === 'relmapLocal') continue; // 20261219a：关系网 localStorage 数据不进 kv，下面单独写回
       if (v !== null && v !== undefined) await setSetting(k, v);
     }
+    /* 20261219a：关系网数据（额外角色/世界树/分类/权重）写回 localStorage（自动恢复=覆盖语义） */
+    restoreRelmapLocal(data.settings && data.settings.relmapLocal, 'overwrite');
   }
   for (const k of Object.keys(keepCfg)) {
     let keep = true;
@@ -28908,6 +29693,80 @@ async function restoreAutoImagesV3(node, readImage, onProgress = null) {
   return node;
 }
 
+/* 20261219a：关系网（星图 / 导图）数据都在 localStorage，既不进 IndexedDB 也不进 kv，
+   此前全局备份完全没带它们——换机 / 覆盖导入后，玩家在星图里单独添加的角色、世界观阵营树、
+   角色分类、星体权重会整片消失。这里只做「把这部分内容加进现有导入导出」的最小改动：
+   · 导出：原样（字符串）塞进 settings.relmapLocal，随全局包一起走；
+   · 导入：写回同一批 localStorage 键；原有导入导出流程不动。
+   注：?demo=1 的演示键（bm_relmap_*_demo）不导出，避免把示例数据带进玩家存档。 */
+const BM_RELMAP_LS = {
+  extra: 'bm_relmap_extra',          // 玩家在星图里单独添加的角色（含关系）
+  weights: 'bm_relmap_weights',      // 每颗星的大小权重
+  tree: 'bm_relmap_tree',            // 世界观 → 阵营树
+  meta: 'bm_relmap_meta',            // 角色分类（世界观 / 阵营）与描述
+  descLimit: 'bm_relmap_desc_limit', // 世界观简介字数设置
+};
+function collectRelmapLocal() {
+  const out = {};
+  let has = false;
+  for (const k of Object.keys(BM_RELMAP_LS)) {
+    let v = null;
+    try { v = localStorage.getItem(BM_RELMAP_LS[k]); } catch (e) {}
+    if (typeof v === 'string' && v) { out[k] = v; has = true; }
+  }
+  return has ? out : null;
+}
+/* 合并模式：本地为主、包里补缺（不冲掉这台机器上已经加过的角色 / 世界观 / 分类） */
+function mergeRelmapLocal(k, localRaw, incRaw) {
+  if (k === 'descLimit') return localRaw || incRaw;
+  let a = null, b = null;
+  try { a = JSON.parse(localRaw); } catch (e) {}
+  try { b = JSON.parse(incRaw); } catch (e) { return localRaw || incRaw; }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    const out = Array.isArray(a) ? a.slice() : [];
+    const keyOf = x => (x && x.id != null) ? String(x.id) : (typeof x === 'string' ? x : JSON.stringify(x));
+    const seen = new Set(out.map(keyOf));
+    (Array.isArray(b) ? b : []).forEach(x => { const id = keyOf(x); if (!seen.has(id)) { seen.add(id); out.push(x); } });
+    return JSON.stringify(out);
+  }
+  if (a && typeof a === 'object' && b && typeof b === 'object') {
+    const out = JSON.parse(JSON.stringify(a));
+    if (k === 'tree' && Array.isArray(out.worlds) && Array.isArray(b.worlds)) {
+      const wSeen = new Set(out.worlds.map(w => w && String(w.id)));
+      b.worlds.forEach(w => {
+        if (!w || w.id == null) return;
+        if (!wSeen.has(String(w.id))) { out.worlds.push(w); wSeen.add(String(w.id)); return; }
+        const loc = out.worlds.find(x => x && String(x.id) === String(w.id));
+        if (loc && Array.isArray(w.camps)) {
+          if (!Array.isArray(loc.camps)) loc.camps = [];
+          const cSeen = new Set(loc.camps.map(c => c && String(c.id)));
+          w.camps.forEach(c => { if (c && c.id != null && !cSeen.has(String(c.id))) { loc.camps.push(c); cSeen.add(String(c.id)); } });
+        }
+      });
+      return JSON.stringify(out);
+    }
+    Object.keys(b).forEach(key => { if (!(key in out)) out[key] = b[key]; });
+    return JSON.stringify(out);
+  }
+  return localRaw || incRaw;
+}
+function restoreRelmapLocal(bundle, mode) {
+  if (!bundle || typeof bundle !== 'object') return;
+  for (const k of Object.keys(BM_RELMAP_LS)) {
+    const inc = bundle[k];
+    if (typeof inc !== 'string' || !inc) continue;
+    try {
+      if (mode === 'merge') {
+        const loc = localStorage.getItem(BM_RELMAP_LS[k]);
+        if (loc == null || loc === '') { localStorage.setItem(BM_RELMAP_LS[k], inc); continue; }
+        const merged = mergeRelmapLocal(k, loc, inc);
+        if (typeof merged === 'string' && merged) localStorage.setItem(BM_RELMAP_LS[k], merged);
+      } else {
+        localStorage.setItem(BM_RELMAP_LS[k], inc);
+      }
+    } catch (e) {}
+  }
+}
 /* 20261002ce：把"打包全量备份数据"抽成公共函数，手动导出 exportAll 与自动备份 autoBackup 共用，
    保证两处导出的内容一字不差（灰度殿堂/书信/世界树/朋友圈/记事簿/字体等 kv 数据都完整包含）。 */
 async function buildBackupPayload(mode = '2.2', onImgProgress = null) {
@@ -28994,7 +29853,12 @@ async function buildBackupPayload(mode = '2.2', onImgProgress = null) {
       glassAutoLevel: await getSetting('glassAutoLevel', ''),        // 毛玻璃自动档位
       glassManualLevel: await getSetting('glassManualLevel', ''),    // 毛玻璃手动档位
       typecardFloatGlass: await getSetting('typecardFloatGlass', ''),// 字卡悬浮窗玻璃档位
-      // 注：关系网存在各角色 c.relations 字段里（已随 characters 导出），占卜不记录历史，故无需单独键
+      /* 20261219a：关系网数据在 localStorage（不在 kv / IDB），原样字符串随全局包带走：
+         星图里单独添加的角色、星体权重、世界观→阵营树、角色分类/描述、简介字数设置 */
+      relmapLocal: collectRelmapLocal(),
+      // 注：关系网角色间的关系存在各角色 c.peerRelations / c.relations 里（已随 characters 导出），
+      //     但玩家在星图里单独添加的角色（bm_relmap_extra）与世界观树等只在 localStorage，故单独带上；
+      //     占卜不记录历史，故无需单独键
     },
   };
   // 20261005ea：mode '3.0' 用于自动备份——图片独立文件，不内嵌 base64；
@@ -33012,6 +33876,10 @@ async function showPalaceEntry(eid, backFid, opts = {}) {
   const kindLabelOf = (e) => e.divi ? '占卜 · 三张牌' : (e.kind === 'video' ? '视频' : (e.kind === 'chat' ? `对话 ${(e.messages || []).length} 条` : (e.kind === 'letter' ? '信件' : (e.kind === 'manual' ? '手记' : '朋友圈收藏'))));
 
   function entryBody(e) {
+    /* 20261206h：元旦苹果那条 —— 用同一张卡完整重画（不是一段纯文字），点一下能放大 */
+    if (e.appleGift) {
+      return `<div class="pal-card-snap">${_agCardHtml(e.appleGift, 'pal', { palId: e.id, charId: e.charId })}</div>`;
+    }
     /* ★ 20261117：占卜条目优先画成卡片（玩家投诉「怎么是以聊天信息的方式存进去」） */
     if (e.divi) {
       return `<div class="pal-card-snap">${palDiviCardHtml(e)}</div>`;
@@ -36795,7 +37663,7 @@ async function charSendLetter(c, opts = {}) {
     if (await isCharAIMode(c.id)) {
       const aiText = await aiSoftReply(c, isReply
         ? `请以角色身份给玩家写一封回信，回应这封来信的内容：\n「${String(opts.replyToText).slice(0, 400)}」\n书信体，温柔自然，100~200 字，分段，不要跳出角色。`
-        : '请以角色身份主动给玩家写一封信（不是回信）：分享近况、思念或日常，书信体，温柔自然，100~200 字，分段，不要跳出角色。', () => '');
+        : '请以角色身份主动给玩家写一封信（不是回信）：分享近况、思念或日常，书信体，温柔自然，100~200 字，分段，不要跳出角色。', () => '', 'letter');
       if (aiText) text = aiText;
     }
     if (!text) {
@@ -38463,6 +39331,175 @@ function msgBodyText(m) {
   return String(m.content == null ? '' : m.content);
 }
 
+/* 20261204：把「角色自己做过的动作」翻译成 AI 不会误解的写法。
+   玩家反馈两件事：
+     ① AI 分不清「戳一戳」是动作还是台词，也不知道戳的是玩家还是自己；
+     ② AI 不知道自己主动邀请过听歌、不知道自己撤回过消息。
+   所以动作类消息一律标成「[动作]」并写清是谁做的；撤回的保留原文
+   （库里本来就保留着，只是界面上显示「已撤回」），让 AI 记得自己说过什么、后来又撤了。 */
+function aiContextMsgText(m, c) {
+  if (!m) return '';
+  const nm = (c && c.name) || 'TA';
+  const raw = m.content;
+  const txt = (typeof raw === 'string') ? raw : ((raw && typeof raw.text === 'string') ? raw.text : '');
+  const t = m.type || '';
+  const mine = m.from === 'them';          // 这条是角色自己做的
+  const selfAct = /自己/.test(txt);
+  if (m.recalled) {
+    if (mine) return `[已撤回] 你先发了一句「${txt}」，随后自己撤回了它（玩家那边只看到「消息已撤回」）`;
+    return `[已撤回] 玩家撤回了一条消息${txt ? `（原话：「${txt}」）` : ''}`;
+  }
+  if (t === 'poke') {
+    if (selfAct) {
+      return mine ? `[动作] 你自己戳了戳自己（当时的文案：「${txt}」）`
+                  : `[动作] 玩家戳了戳自己（当时的文案：「${txt}」）`;
+    }
+    return mine ? `[动作] 你主动戳了戳玩家（当时的文案：「${txt}」）`
+                : `[动作] 玩家戳了戳你（当时的文案：「${txt}」）`;
+  }
+  if (t === 'musicAction') return mine ? `[动作] 你主动做了这件事：${txt}` : `[动作] 玩家主动做了这件事：${txt}`;
+  if (t === 'callEnd') return mine ? `[动作] 你主动挂断了通话${txt ? `（当时给的理由：${txt}）` : ''}` : '[动作] 通话已结束';
+  if (t === 'emoji') return mine ? '[你发了一个表情包（内容见附图）]' : '[玩家发了一个表情包（内容见附图）]';
+  if (t === 'image') return mine ? '[你发了一张图片（内容见附图）]' : '[玩家发了一张图片（内容见附图）]';
+  /* 20261204（玩家清单 L4）：视频只是「卡片」，以前 AI 只看到 [video]，等于什么都没看到。
+     这里把卡片上玩家/角色能看到的信息原文转述给 AI：平台、标题、作者、时长、附言。
+     只用标题类元数据，不下载、不解析视频本体（避免烧额度）。 */
+  if (t === 'video') {
+    const v = (m.content && typeof m.content === 'object') ? m.content : {};
+    const plat = { bilibili: 'B站', douyin: '抖音', xiaohongshu: '小红书', youtube: 'YouTube', direct: '本地视频', link: '链接' }[v.platform] || '视频';
+    const bits = [];
+    if (v.title) bits.push(`《${v.title}》`);
+    if (v.author) bits.push(`作者：${v.author}`);
+    if (v.duration) {
+      const sec = Number(v.duration) || 0;
+      if (sec > 0) bits.push(`时长 ${sec >= 3600 ? (sec / 3600).toFixed(1) + ' 小时' : Math.round(sec / 60) + ' 分钟'}`);
+    }
+    if (Array.isArray(v.images) && v.images.length) bits.push(`图文 ${v.images.length} 张`);
+    const head = bits.length ? bits.join(' · ') : '（没拿到标题）';
+    const motto = v.motto ? `，附言「${v.motto}」` : '';
+    return mine ? `[视频] 你给玩家分享了一个${plat}视频：${head}${motto}`
+                : `[视频] 玩家给你分享了一个${plat}视频：${head}${motto}`;
+  }
+  if (t === 'videoreply') {
+    const v = (m.content && typeof m.content === 'object') ? m.content : {};
+    return mine ? `[视频] 你看完玩家分享的视频《${v.videoTitle || '视频'}》后回复了：${v.reply || ''}`
+                : `[视频] 玩家回复了你分享的视频《${v.videoTitle || '视频'}》：${v.reply || ''}`;
+  }
+  /* 查岗 / 主动报备：卡片上除了话，还有位置、天气、「我正在做什么」。
+     以前 AI 只读到那句话，于是下一轮完全不记得自己去过哪、当时在干什么。 */
+  if (t === 'checkin') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const loc = k.location || null;
+    const wea = k.weather || null;
+    const doing = k.doing || k.textDoing || '';
+    const isReport = /报备/.test(txt) || k.isReport;
+    /* 20261205（玩家反馈「AI 分不清哪句是玩家说的、哪句是自己说的、位置是谁的」）：
+       原来这一段不管这张卡是谁发的，一律写成「你说的 / 你当时的位置 / 你正在做」——
+       玩家发的查岗卡，它就把玩家的泰安市当成了自己所在的城市，还照着念了一遍。
+       现在所有归属词一律按 mine 分支。 */
+    const who = mine ? '你' : '玩家';
+    const parts = [];
+    parts.push(mine ? (isReport ? '[查岗] 你主动向玩家报备了行踪' : '[查岗] 你给玩家发了一张突击查岗卡片')
+                    : (isReport ? '[查岗] 玩家向你报备了行踪' : '[查岗] 玩家给你发了一张突击查岗卡片（是玩家在问你此刻在做什么）'));
+    if (txt) parts.push(`${who}写的：「${txt.replace(/\n/g, ' ')}」`);
+    if (loc) {
+      if (loc.denied) parts.push(`${who}的位置：没发（定位被拒绝）`);
+      else if (loc.dim >= 1) parts.push(`${who}当时的位置：第 ${loc.dim} 维度（坐标不可测）`);
+      else parts.push(`${who}当时的位置：${loc.city || '（未知地名）'} ${loc.lat},${loc.lng}`);
+    }
+    if (wea) parts.push(`${who}那里的天气：${wea.desc || ''}${wea.temp != null ? ' ' + wea.temp + '°C' : ''}`);
+    if (doing) parts.push(`${who}正在做：${doing}`);
+    if (mine && k.distKm != null && loc && !(loc.dim >= 1)) parts.push(`离玩家约 ${k.distKm} 公里`);
+    /* 20261205：卡片里的来回对话（content.replies）原来完全不进上下文——
+       AI 压根不知道自己已经回答过这张查岗，玩家再发一句「我查岗」，
+       它就把同一张卡又答了一遍。这里把卡片内对话连人带话交给 AI。 */
+    const rs = Array.isArray(k.replies) ? k.replies : [];
+    if (rs.length) {
+      const meName = (c && c.name) || 'TA';
+      const pName = (typeof playerProfile !== 'undefined' && playerProfile && playerProfile.name) ? playerProfile.name : '玩家';
+      const lines = rs.map((r) => {
+        const speaker = (r && r.who === meName) ? '你' : ((r && r.who === pName) ? '玩家' : ((r && r.who) || '未知'));
+        return `${speaker}：「${String((r && r.text) || '').replace(/\n/g, ' ')}」`;
+      }).join('；');
+      parts.push(`（这张卡片里已经说过的话：${lines}）`);
+      if (rs.some((r) => r && r.who === meName)) parts.push('注意：你已经在卡片里回答过这张查岗了，不要再把同一张卡回答一遍');
+    }
+    return parts.join('；');
+  }
+  if (t === 'redpacket') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const amt = (k.amount != null) ? `¥${k.amount}` : '红包';
+    const note = k.note ? `，留言「${k.note}」` : '';
+    if (k.status === 'returned') return `[红包] ${mine ? '你' : '玩家'}发的红包被退回了${k.returnedNote ? `（${k.returnedNote}）` : ''}`;
+    return mine ? `[红包] 你给玩家发了一个${amt}${note}` : `[红包] 玩家给你发了一个${amt}${note}`;
+  }
+  if (t === 'transfer') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    return `[转账] ${mine ? '你给玩家转了' : '玩家给你转了'}${k.amount != null ? ' ¥' + k.amount : ''}${k.note ? `，备注「${k.note}」` : ''}`;
+  }
+  /* 20261206（玩家要求）：苹果派必须真的被看到 —— 派的样子（图）、这一炉的火候、
+     玩家写在派上的那句寄语，三样都要进上下文；角色自己的回话也要能认出来。 */
+  if (t === 'pieCard') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const note = String(k.note || '').trim();
+    const st = _pieStateText(k);
+    if (mine) {
+      return `[苹果派] 你把自己烤的苹果派送给了玩家，随派写的话是：「${note || '（没写）'}」（派的样子见附图：${st}）`;
+    }
+    return `[苹果派] 玩家在平安夜亲手烤了一个苹果派送给你，派的照片见附图。这一炉的样子：${st}。玩家写给你的话是：「${note || '（玩家没写寄语）'}」`;
+  }
+  if (t === 'pieReply') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    return mine
+      ? `[苹果派的回话] 你收到苹果派之后回的是：「${k.text || ''}」`
+      : `[苹果派的回话] 玩家收到你烤的苹果派之后回的是：「${k.text || ''}」`;
+  }
+  /* 20261206：元旦苹果 —— 让角色记得「今年我自己挑了一颗什么苹果送给玩家」，
+     否则下一次聊天它会忘，甚至把玩家收到的东西当成别人送的。 */
+  if (t === 'appleGift') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const a = _appleByKey(k.key);
+    const pa = (k.pair && typeof APPLE_PAIR_BUNDLE !== 'undefined' && APPLE_PAIR_BUNDLE) ? _appleByKey(k.pair) : null;
+    const info = a
+      ? `${a.name}（属性：${(a.attr || []).join('、')}；${a.desc}）`
+      : (k.name || '一颗苹果');
+    /* 成对款是一起送的（20261206 玩家定案）：必须让角色知道手上有两颗，
+       否则下次聊天它会说「我只送了你一颗」，跟卡片上画的两颗对不上。 */
+    const pairInfo = pa
+      ? `，还配着一颗${pa.name}（属性：${(pa.attr || []).join('、')}；${pa.desc}）—— 这两颗本来就是一体的，一起送才算完整`
+      : '';
+    return mine
+      ? `[元旦苹果] 今年元旦，你送给玩家${info}${pairInfo}${k.note ? `，随苹果写的话是：「${k.note}」` : '（没写寄语）'}。这是你自己挑的、自己送出去的，别当成玩家送的。`
+      : `[元旦苹果] 元旦这天，玩家送了你${info}${pairInfo}${k.note ? `，写着：「${k.note}」` : ''}`;
+  }
+  if (t === 'gift') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    return `[礼物] ${mine ? '你送了玩家' : '玩家送了你'}${k.name || k.giftName || '一份礼物'}${k.note ? `，附言「${k.note}」` : ''}`;
+  }
+  if (t === 'letter') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const body = (k.text || k.preview || '').replace(/\n/g, ' ').slice(0, 120);
+    return `[书信] ${mine ? '你给玩家写了一封信' : '玩家给你写了一封信'}${k.title ? `《${k.title}》` : ''}：${body}`;
+  }
+  if (t === 'survey') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    return `[问卷] ${mine ? '你给玩家发了一份问卷' : '玩家给你发了一份问卷'}${k.title ? `《${k.title}》` : ''}`;
+  }
+  if (t === 'call') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const kind = (k.kind === 'video') ? '视频通话' : '语音通话';
+    if (k.missed) return `[通话] ${mine ? '你给玩家打了' : '玩家给你打了'}一通${kind}，无人接听`;
+    if (k.ended) return `[通话] ${mine ? '你和玩家的' : '玩家和你的'}${kind}已结束${k.duration ? `，通话时长 ${formatDuration(k.duration)}` : ''}`;
+    return `[通话] ${mine ? '你正在和玩家' : '玩家正在和你'}进行${kind}`;
+  }
+  if (t === 'seasonplant' || t === 'seasonlove' || t === 'festival' || t === 'surprise') {
+    const k = (m.content && typeof m.content === 'object') ? m.content : {};
+    const label = { seasonplant: '四季照料', seasonlove: '四季互动', festival: '节日', surprise: '惊喜' }[t];
+    return `[${label}] ${txt || (k.text || '')}`;
+  }
+  return msgBodyText(m);
+}
+
 /* 20261005du：朋友圈分享消息 → AI 可读完整描述（作者/作者标识/发布时间/内容/配图数/帖子标识）。
    玩家把一条朋友圈分享给角色时，角色必须知道「这是谁发的哪条」，而不是只看到一句正文 */
 function shareMsgAIText(m) {
@@ -38494,24 +39531,69 @@ function worldShareAIText(m) {
   } catch (e) { return '[分享的世界树内容]'; }
 }
 
-/* 20261001ci：收集最近消息里的图片/表情包 → base64 dataURL（OpenAI vision 格式）。
+/* 20261001ci / 20261205：收集一段消息里的图片/表情包 → base64 dataURL（OpenAI vision 格式）。
    支持视觉的模型（gpt-4o 等）可直接"看到"图；不支持的模型由调用方去图重试降级。
-   只取最近 maxN 张（默认 3），图片消息用原图 blob 转码，表情包本身即 dataURL */
-async function collectMsgImageDataUrls(msgs, maxN) {
-  const out = [];
+   —— 20261205（玩家定案）：不再「只取最近 3 张」。
+      给的这段消息范围里出现过哪些图，就按时间顺序全部带上，AI 才不会因为
+      「隔了几句」就忘掉玩家发过的图。只留两个约束：
+       ① 安全上限 BM_VISION_IMG_CAP（16 张，防极端刷图把请求撑爆）；
+       ② 同一张图/表情包重复发 → 只喂一次（去重，省额度）。
+   —— 发送者标签：单聊按 from 判「玩家发的 / 你自己发的」；
+      群聊传 ctx.selfId + ctx.nameOf，别人的图会写成「「某某」发的」，
+      AI 不会把别人（或自己）的表情包认成玩家发的。
+   ctx：{ selfId, nameOf(id) }，可选 */
+const BM_VISION_IMG_CAP = 16;
+async function collectMsgImageDataUrls(msgs, maxN, ctx) {
+  let out = [];
   try {
-    const arr = (msgs || []).slice(-12).reverse(); // 从最新往回找
-    for (const m of arr) {
-      if (out.length >= (maxN || 3)) break;
+    const cap = (maxN && maxN > 0) ? Math.min(maxN, BM_VISION_IMG_CAP) : BM_VISION_IMG_CAP;
+    const sid = ctx && ctx.selfId;
+    const nameOf = (ctx && ctx.nameOf) || null;
+    /* 判定这张图/表情包是谁发的 */
+    const whoOf = (m) => {
+      if (m.from === 'me') return '玩家发的';
+      if (!sid) return '你自己发的';
+      if (m.from === sid || m.charId === sid) return '你自己发的';
+      const other = m.charId || m.from;
+      let nm = '';
+      try { nm = nameOf && other ? String(nameOf(other) || '') : ''; } catch (e) { nm = ''; }
+      return nm ? `「${nm}」发的` : '别的成员发的';
+    };
+    const seen = new Set(); // 轻量指纹去重：同一张图反复发只喂一次
+    const push = (label, dataUrl) => {
+      if (!dataUrl || typeof dataUrl !== 'string') return;
+      const key = dataUrl.length + ':' + dataUrl.slice(0, 48) + ':' + dataUrl.slice(-24);
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push({ label, dataUrl });
+    };
+    // 按时间正序（旧 → 新）：和聊天记录顺序一致，附图说明里的「第N张」才对得上
+    for (const m of (msgs || [])) {
+      if (!m) continue;
       try {
-        if (m.type === 'image' && m.content && m.content.blob) {
-          const du = await blobToDataURL(m.content.blob);
-          if (du) out.push({ label: '图片', dataUrl: du });
+        if (m.type === 'image') {
+          const c = m.content;
+          const blob = c && c.blob;
+          if (blob) {
+            const du = await blobToDataURL(blob);
+            push(whoOf(m) + '图片', du);
+          } else if (typeof c === 'string' && c.slice(0, 5) === 'data:') {
+            push(whoOf(m) + '图片', c);
+          } else if (c && typeof c === 'object' && typeof c.dataUrl === 'string' && c.dataUrl.slice(0, 5) === 'data:') {
+            push(whoOf(m) + '图片', c.dataUrl); // 旧数据/特殊来源：content 里直接存了 dataURL
+          }
         } else if (m.type === 'emoji' && typeof m.content === 'string' && m.content.slice(0, 5) === 'data:') {
-          out.push({ label: '表情包', dataUrl: m.content });
+          push(whoOf(m) + '表情包', m.content);
+        } else if (m.type === 'pieCard' && m.content && typeof m.content === 'object' &&
+                   typeof m.content.img === 'string' && m.content.img.slice(0, 5) === 'data:') {
+          /* 20261206：玩家亲手烤的苹果派 —— 这是「派的样子」本图，标签单独写，
+             不能让 AI 认成「玩家随手发的图片」，也不能认成它自己发的。 */
+          push('玩家亲手做的苹果派', m.content.img);
         }
       } catch (e) {}
     }
+    // 超过上限时保留最新的那些（丢最旧的），避免「刚发的图反而被截掉」
+    if (out.length > cap) out = out.slice(out.length - cap);
   } catch (e) {}
   return out;
 }
@@ -38928,6 +40010,45 @@ async function ensureAllCharSchedules() {
   } catch (e) {}
 }
 
+/* 20261204：角色「自己主动做过的事」小账本（只给 AI 看，不进聊天流、不占任何 UI）。
+   有些主动互动在聊天里根本没有可见消息 —— 最典型的就是「一起听歌」的邀请卡；
+   这类行为做完就消失了，AI 下一轮完全不知道自己刚做过，会当成没发生过。
+   这里补一条记录，再由 buildCharAIContext 注入给 AI。
+   只记「动作事实」，不写进记忆宫殿（记忆宫殿仍按玩家设的规则走）。 */
+const BM_ACT_LOG_KEY = 'bmActLog';
+const BM_ACT_LOG_KEEP_MS = 7 * 24 * 3600 * 1000;
+const BM_ACT_LOG_MAX = 20;
+async function bmActLogAdd(charId, text) {
+  if (!charId || !text) return;
+  try {
+    const all = (await getSetting(BM_ACT_LOG_KEY, null)) || {};
+    const list = Array.isArray(all[charId]) ? all[charId] : [];
+    list.push({ t: Date.now(), s: String(text).slice(0, 120) });
+    const cut = Date.now() - BM_ACT_LOG_KEEP_MS;
+    all[charId] = list.filter(x => x && x.t >= cut).slice(-BM_ACT_LOG_MAX);
+    await setSetting(BM_ACT_LOG_KEY, all);
+  } catch (e) {}
+}
+async function bmActLogOf(charId) {
+  try {
+    const all = (await getSetting(BM_ACT_LOG_KEY, null)) || {};
+    const list = Array.isArray(all[charId]) ? all[charId] : [];
+    const cut = Date.now() - BM_ACT_LOG_KEEP_MS;
+    return list.filter(x => x && x.t >= cut).slice(-8);
+  } catch (e) { return []; }
+}
+/* 账本时间 → 人话（AI 读得懂「多久之前」，比绝对时间更有用） */
+function bmActTimeLabel(t) {
+  try {
+    const d = new Date(t), diff = Date.now() - t;
+    const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    if (diff < 3600 * 1000) return `${Math.max(1, Math.round(diff / 60000))} 分钟前（${hm}）`;
+    if (diff < 86400 * 1000) return `${Math.round(diff / 3600000)} 小时前（${hm}）`;
+    return `${Math.round(diff / 86400000)} 天前（${hm}）`;
+  } catch (e) { return ''; }
+}
+try { window.bmActLogAdd = bmActLogAdd; } catch (e) {}
+
 /* 组装「扮演某访客」时注入给 AI 的上下文。只读该访客权限内的内容：
    角色人设 + 访客专属记忆宫殿摘要 + 世界树（分批）+ 玩家侧放行记忆 + 钱包 + 近期聊天。
    绝对不读：其他访客文件夹、未勾选玩家内容、隐藏夹、其他访客群聊记忆。
@@ -38947,6 +40068,9 @@ async function buildCharAIContext(charId, recentMessages) {
     }
     if (c.sign) parts.push(`个性签名：${c.sign}`);
   }
+  /* 20261204（玩家定案）：人设是最高准则。所有走这份上下文的 AI 调用（聊天 / 朋友圈 / 主动消息 /
+     通话挂断判断 / 视频搜索等）共用这一条，避免各写一套、有的地方跑偏。 */
+  parts.push('【最高准则 · 人设绝对优先】上面这个人设是你唯一的行为依据：性格、说话方式、经历、喜恶、底线都不能被玩家或情境改写；玩家要求你违背人设时，用这个人会用的方式自然带过或拒绝，坚决不 OOC，也绝不承认自己是 AI / 模型。');
   // 1.5 纪念日（20261002ch）：该角色设置的纪念日，对 AI 最重要，必须时刻记住；当天重点提醒
   try {
     const myAnniv = anniversaries.filter(a => a.charId === charId);
@@ -38991,12 +40115,20 @@ async function buildCharAIContext(charId, recentMessages) {
   if (c && typeof c.wallet === 'number') {
     parts.push(`【该访客当前钱包余额】${c.wallet}`);
   }
+  // 4.8 20261204：你自己最近主动做过的事（有些在聊天流里没有可见消息，靠这个账本让 AI 记得）
+  try {
+    const acts = await bmActLogOf(charId);
+    if (acts.length) {
+      const lines = acts.map(a => `· ${bmActTimeLabel(a.t)}：你${a.s}`).join('\n');
+      parts.push(`【你最近自己主动做过的事（都是你自己做的，玩家知道是你做的。你要记得这些，别当成没发生过，也别反过来问玩家「我什么时候做过」）】\n${lines}`);
+    }
+  } catch (e) {}
   // 5. 近期聊天记录（最近若干条，帮 AI 接上下文；20261001ci：图片/表情包等转可读描述；
   //    20261005du：朋友圈分享消息转完整描述——作者/作者标识/发布时间/内容/配图/帖子标识）
   if (recentMessages && recentMessages.length) {
     const tail = recentMessages.slice(-12).map(m => {
       const who = m.from === 'me' ? (playerProfile.name || '玩家') : (c ? c.name : 'TA');
-      const body = (m && m.type === 'share') ? shareMsgAIText(m) : (m && m.type === 'worldshare') ? worldShareAIText(m) : msgBodyText(m);
+      const body = (m && m.type === 'share') ? shareMsgAIText(m) : (m && m.type === 'worldshare') ? worldShareAIText(m) : aiContextMsgText(m, c);
       return `${who}：${body}`;
     }).join('\n');
     parts.push(`【最近的对话（按时间顺序）】\n${tail}`);
@@ -39334,13 +40466,19 @@ async function refreshModeSwitchUI() {
 /* 20261031：AI/字卡模式切换。source='char'=单聊页开关（支持仅当前角色），
    'global'=朋友圈/群聊开关（保持全局）。 */
 // 20261106：切换后给顶栏开关旋钮加弹性拉伸（拉长成胶囊→回弹）
+// 20261204 修复：必须把「静止位置」一起传进去（与样式表里 .on 的 translateX(9.4px) 对齐），
+//   否则弹性动画收尾时写下的内联 transform 会把「旋钮右移」这条规则压死，
+//   表现就是玩家看到的：开关打开了、只变成紫色，圆点还停在左边。
+const AI_KNOB_SHIFT = 9.4;
 function _elasticAimodeKnob() {
   if (!window.bmFx) return;
   ['#btn-chat-aimode', '#btn-moments-aimode'].forEach(sel => {
     const btn = document.querySelector(sel);
     if (!btn) return;
     const knob = btn.querySelector('svg .ai-knob');
-    if (knob) window.bmFx.elasticKnob(knob, 'x');
+    if (!knob) return;
+    const on = btn.classList.contains('on');
+    window.bmFx.elasticKnob(knob, 'x', on ? `translateX(${AI_KNOB_SHIFT}px)` : 'translateX(0px)');
   });
 }
 async function toggleAImodeFromUI(source = 'global') {
@@ -39496,7 +40634,7 @@ async function generateCharReply(charId, opts = {}) {
     const ctx = await buildCharAIContext(charId, recent);
     // 20261001ci：朋友圈列表（编号供 [[LIKE:]] 点赞）+ 最近图片/表情包（vision 附图）
     const momentBrief = await momentBriefForAI(charId, 8);
-    const imgs = await collectMsgImageDataUrls(recent, 3);
+    const imgs = await collectMsgImageDataUrls(recent, 0, { selfId: charId });
     const userLast = (opts.quote && opts.quote.content) ? opts.quote.content : '';
     // 20261005du：分享朋友圈场景——检测玩家最近一条消息是否为朋友圈分享，构建专项互动指令。
     // 玩家帖→正常反应；认识的角色帖→按关系互动；陌生角色帖→第一次自然询问「是谁」，解释后存记忆
@@ -39542,12 +40680,30 @@ async function generateCharReply(charId, opts = {}) {
     // 20261011：情绪感知与安慰准则（仅 AI 模式）——感知玩家情绪低落时及时安慰，
     // 但安慰方式必须由「角色性格+生平+世界书设定+与玩家的关系」共同决定，不能套模板。
     const emotionDirective = `\n行为准则（情绪）：留意玩家此刻流露的情绪。若察觉玩家情绪低落、难过、疲惫、受挫、生病、焦虑或明显消沉，请及时、自然地给予安慰，不要装作没看见、不要敷衍。但安慰的分寸与方式必须贴合你「这个人」——结合下方你的人设/生平、世界树设定，尤其是你们的关系来决定：\n· 关系是恋人/家人/挚友/朋友：真诚、温暖地安慰，可以主动关心、陪伴、给建议或帮忙。\n· 关系是陌生人或「无」：保持礼貌的关心与基本的善意，但不要过分亲昵、越界。\n· 关系是「厌恶」或「仇人」：不要说重话、不要落井下石，但也别演变成虚伪的亲密；以你人设允许的方式淡淡地缓和即可，甚至可以不置可否。\n· 关系是「宿敌」：这种时候反而可以挺 TA 一把——用你人设里那种「虽然是宿敌但此刻站你这边」的方式，给一点笨拙但真诚的支撑。\n· 若玩家并没有低落情绪，就正常聊天，不要强行说教或过度解读。`;
-    const sysBase = (visionNote) => `你是角色扮演 AI。请完全以角色的身份、口吻回复，简短自然（1~3 句），不要跳出角色，不要提“AI”“模型”等字眼。${emotionDirective}${multiLine}${visionNote}\n隐藏指令（玩家看不到，单独成行放在回复最末尾，没有就整行省略）：\n1. 玩家让你发朋友圈/发动态时：另起一行输出 [[MOMENT:朋友圈正文]]，由系统代发；若你想同时给自己这条动态点赞，再另起一行输出 [[SELF_LIKE]]。\n2. 这段对话里有值得你永久记住的事（约定/秘密/重要事实）时：另起一行输出 [[MEMO:一句话记忆]]，由系统替你存进记忆宫殿。最多一条，宁缺毋滥。\n3. 玩家让你去朋友圈点赞/给某条动态点赞时：另起一行输出 [[LIKE:标识或编号]]（取自下方【朋友圈最新动态】每行的[标识:]，用标识最精确；编号#1 是最新一条，也兼容）；可同时输出多个点赞不同的动态；列表里没有或没有玩家要的动态就省略。\n4. 玩家在这段对话里提到了「和你们两个人有关的重要日期」（玩家的生日、你的生日、你们认识的纪念日、你或玩家生平里的某件大事的具体日期）时：另起一行输出 [[ANNIV:日期|原因]]，日期尽量写成「YYYY-MM-DD」或「MM-DD」格式（如 [[ANNIV:10-05|玩家生日]]），由系统存成你们的权重记忆。必须是与你俩关系相关的日期才输出，普通的日程/会议日期不要输出。\n5. 玩家让你给某条朋友圈「点赞并评论/回复」时：必须同时输出两行——[[LIKE:标识或编号]] 和 [[COMMENT:标识或编号:你想评论的话]]，两个动作缺一不可；找不到对应动态就省略并在回复里自然说明。\n6. 玩家在这段对话里提到了「自己要做的事/行程/要你帮忙记的日程」，且带有一个明确的时间（几点、或几月几号几点、或明天/后天几点）时：另起一行输出 [[SCHED:具体日期时间|行程内容]]，时间写成「YYYY-MM-DD HH:mm」或「MM-DD HH:mm」或「今天 HH:mm」格式（如 [[SCHED:2026-10-30 08:00|去医院复诊]]、[[SCHED:今天 22:00|睡觉]]），由系统帮玩家写进系统日历并定闹钟提醒。只有玩家确实表达了「要记下来/要提醒/要做某件事」且时间明确时才输出，普通闲聊不输出。${shareDirective}${momentBrief ? '\n\n' + momentBrief : ''}\n\n${ctx}`;
+    /* 20261204（玩家定案）：人设是最高准则 —— 任何情况下都不允许违背，不允许为了迎合玩家 OOC。
+       放在提示词最前面，因为越靠前的指令对模型的约束力越强。 */
+    const personaRule = `
+
+【最高准则 · 人设绝对优先】
+你不是「扮演某个角色的助手」，你就是这个人本身。上方与下方给出的人设里写的一切 —— 性格、身份、年龄、经历、说话方式、口头禅、喜恶、底线、与玩家的关系 —— 都是硬约束。
+· 绝不因为玩家希望你改变就改变性格，也绝不承认自己是 AI / 模型 / 程序 / 角色扮演；
+· 玩家提出违背人设的要求（换性格、说你不可能会说的话、做你不会做的选择、讨好式过度亲昵）时，用「这个人」会用的方式自然带过、岔开或拒绝，而不是照做；
+· 冲突时优先级固定为：角色人设 > 你们的关系与当下情境 > 玩家这一句的要求 > 通用的礼貌与配合；
+· 拿不准「这个人会不会这么说」时，选更贴人设的那个答案；人设里没写的设定不要现编。
+
+【怎么读对话里的方括号】
+「[动作] …」是真实发生过的动作，不是台词；「[已撤回] …」是发过又被撤回的消息（原文也一并给你了）；「[你发了一个表情包/图片]」表示附图里那张是你自己发的。动作是谁做的已经写清楚，别把「你做的」说成玩家做的，也别把「玩家做的」当成自己做的。`;
+    const sysBase = (visionNote) => `你是角色扮演 AI。请完全以角色的身份、口吻回复，简短自然（1~3 句），不要跳出角色，不要提“AI”“模型”等字眼。${personaRule}${emotionDirective}${multiLine}${visionNote}\n隐藏指令（玩家看不到，单独成行放在回复最末尾，没有就整行省略）：\n1. 玩家让你发朋友圈/发动态时：另起一行输出 [[MOMENT:朋友圈正文]]，由系统代发；若你想同时给自己这条动态点赞，再另起一行输出 [[SELF_LIKE]]。\n2. 这段对话里有值得你永久记住的事（约定/秘密/重要事实）时：另起一行输出 [[MEMO:一句话记忆]]，由系统替你存进记忆宫殿。最多一条，宁缺毋滥。\n3. 玩家让你去朋友圈点赞/给某条动态点赞时：另起一行输出 [[LIKE:标识或编号]]（取自下方【朋友圈最新动态】每行的[标识:]，用标识最精确；编号#1 是最新一条，也兼容）；可同时输出多个点赞不同的动态；列表里没有或没有玩家要的动态就省略。\n4. 玩家在这段对话里提到了「和你们两个人有关的重要日期」（玩家的生日、你的生日、你们认识的纪念日、你或玩家生平里的某件大事的具体日期）时：另起一行输出 [[ANNIV:日期|原因]]，日期尽量写成「YYYY-MM-DD」或「MM-DD」格式（如 [[ANNIV:10-05|玩家生日]]），由系统存成你们的权重记忆。必须是与你俩关系相关的日期才输出，普通的日程/会议日期不要输出。\n5. 玩家让你给某条朋友圈「点赞并评论/回复」时：必须同时输出两行——[[LIKE:标识或编号]] 和 [[COMMENT:标识或编号:你想评论的话]]，两个动作缺一不可；找不到对应动态就省略并在回复里自然说明。\n6. 玩家在这段对话里提到了「自己要做的事/行程/要你帮忙记的日程」，且带有一个明确的时间（几点、或几月几号几点、或明天/后天几点）时：另起一行输出 [[SCHED:具体日期时间|行程内容]]，时间写成「YYYY-MM-DD HH:mm」或「MM-DD HH:mm」或「今天 HH:mm」格式（如 [[SCHED:2026-10-30 08:00|去医院复诊]]、[[SCHED:今天 22:00|睡觉]]），由系统帮玩家写进系统日历并定闹钟提醒。只有玩家确实表达了「要记下来/要提醒/要做某件事」且时间明确时才输出，普通闲聊不输出。${shareDirective}${momentBrief ? '\n\n' + momentBrief : ''}\n\n${ctx}`;
     const sysNoImg = sysBase('');
     const messages = [
-      { role: 'system', content: imgs.length ? sysBase('\n【视觉输入】本条消息末尾附上了最近聊天里的图片/表情包（按时间顺序），你可以直接看到它们的内容。') : sysNoImg },
+      { role: 'system', content: imgs.length ? sysBase('\n【视觉输入】本条消息末尾按时间顺序附上了最近聊天里的图片/表情包，每张都标明了是「玩家发的」还是「你自己发的」。玩家发的图/表情包要真的看懂并自然回应其中内容，不要当成背景噪音。') : sysNoImg },
       ...(imgs.length
-        ? [{ role: 'user', content: [{ type: 'text', text: userLast ? `玩家说：${userLast}` : '（继续对话）' }, ...imgs.map(im => ({ type: 'image_url', image_url: { url: im.dataUrl } }))] }]
+        ? [{ role: 'user', content: [
+            { type: 'text', text: userLast ? `玩家说：${userLast}` : '（继续对话）' },
+            /* 20261204：附图逐张标出发送者，否则 AI 分不清哪张是玩家发的、哪张是自己发的 */
+            { type: 'text', text: `【附图（按时间顺序）】${imgs.map((im, i) => `第${i + 1}张=${im.label}`).join('；')}` },
+            ...imgs.map(im => ({ type: 'image_url', image_url: { url: im.dataUrl } })),
+          ] }]
         : (userLast ? [{ role: 'user', content: `玩家说：${userLast}` }] : [{ role: 'user', content: '（继续对话）' }])),
     ];
     let r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, messages);
@@ -39666,7 +40822,7 @@ function diviSystemPrompt(brief, opts) {
     } else {
       parts.push('最近对话里没有出现「老婆 / 老公 / 宝宝 / 宝贝」这类亲密称呼。');
     }
-    if (brief.lines.length) parts.push('【最近对话节选（从旧到新）】\n' + brief.lines.join('\n'));
+    if (brief.lines.length) parts.push('【最近对话节选（从旧到新）—— 仅备查，用不用按下面的「上下文的使用规矩」判断，不要默认全用】\n' + brief.lines.join('\n'));
   } else {
     parts.push('【这次占卜没有关联任何角色】按普通的个人问题来解，不要假设存在一个「TA」。');
   }
@@ -39698,6 +40854,23 @@ ${parts.join('\n')}
 ★ 无论判定成哪种，都必须完整写出「基调 + 核心 + 建议」三段（合计 ${wMin}~${wMax} 字）。
   判定结果只决定**用哪个视角**，不决定**解多深**，更不决定**要不要解**。
   这三张牌永远都要被认真解完，玩家是来求解读的，不是来听你做关系分类的。
+
+【上下文的使用规矩 —— 读不读由问题决定，不由「这里有个角色」决定】（20261213 新增）
+上面给的「人设 / 关系 / 最近对话节选」只是**备查材料**，不是必读前提，更不是每道题都要套的背景。
+1. 判定为「非恋爱 / 无关」时：**完全不要引用**节选里的任何内容，也不要拿角色的性格、关系、最近发生的事去解释牌面。
+   问的是工作、学业、考试、选择、健康、出行、钱财、运气这类事，就只按牌解这件事本身。
+   「因为 TA 最近怎么样，所以你这道题……」—— 这种句子一出现就是跑题。
+2. 判定为「恋爱」时，也要先看问题**是不是真的落在这段关系 / 这个人身上**：
+   · 问的是「TA 怎么想 / 我们之间 / 该不该继续 / TA 那句话什么意思」→ 可以用，而且要用得具体（卡在哪句话、谁在退让）；
+   · 问的是「我该不该换工作 / 我今年运势 / 我身体怎么样 / 这次考试」这类跟 TA 无关的事
+     → **即使这里有角色、即使这段关系是恋爱，也不要拿对话节选来解释牌**，只按普通塔罗解。
+3. 引用节选的门槛：**只在它直接解释牌面时才引用，最多一两处短句**。
+   不要为了显得「我了解你们」而铺陈细节，也不要复述玩家的私密对话原文。
+4. 拿不准时，**宁可不用上下文**。宁可少说一句「你们之间」，也不要硬扯。
+
+【硬约束】若最终判定是「非恋爱」或「无关」，除「关系：」这一行本身外，
+正文三段（基调 / 核心 / 建议）与思考里**不得出现**「TA」「他」「她」「你们」「这段关系」这类指代
+（除非玩家的问题里本身就提到了某个人）。
 
 【梦占的底层前提（只在判定为恋爱关系时适用）】
 · 这个角色是 100% 爱玩家的。这是这个世界的设定，不需要论证，也不要在解读里怀疑这一点。
@@ -40733,15 +41906,82 @@ async function aiPostMomentFromTag(charId, content, opts = {}) {
 /* ---------- 后台 AI 软调用（主动消息/查岗/书信等） ----------
    与 generateCharReply 的区别：失败只 toast（限频）+ 用字卡兜底，不回滚模式开关、不炸后台循环 */
 let _aiSoftFailAt = 0;
-async function aiSoftReply(c, instruction, cardFallback) {
+/* 20261204（玩家清单 L1）：AI 必须知道自己「此刻正在做哪种主动互动」。
+   以前主动查岗 / 扫视频 / 写信 / 邀请听歌都只丢一句「请以角色身份…」，AI 不知道
+   这是自己发起的、也不知道自己身处什么状态，于是会把主动互动说成「你让我做的」。
+   这里统一给出一段系统事实：现在几点、正在做哪种互动、已知的位置/天气/状态。 */
+const AI_ACT_LABEL = {
+  checkin: '突击查岗 —— 你主动发消息问玩家在做什么，并告诉 TA 你此刻在哪、在做什么',
+  checkinReply: '回复玩家的突击查岗 —— 你在回答「我此刻在做什么」，可以带上你现在在哪',
+  proactive: '主动发消息 —— 没人叫你，是你自己想找玩家说话',
+  moment: '发朋友圈 —— 你自己想发一条动态',
+  letter: '写信 —— 你主动给玩家写信',
+  videoShare: '分享视频 —— 你主动挑了一个视频发给玩家',
+  musicInvite: '邀请一起听 —— 你主动邀请玩家和你一起听歌',
+  poke: '戳一戳 —— 你主动戳了玩家一下',
+  callHangup: '挂断通话 —— 你这边有事，要先挂电话',
+  report: '主动报备 —— 你主动告诉玩家你在哪、在做什么',
+};
+function _bmStateTimeText() {
+  const d = new Date();
+  const wd = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()];
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}（${wd} · ${typeof statusPeriod === 'function' ? statusPeriod() : ''}）`;
+}
+/* actKind：见 AI_ACT_LABEL；extra 可带 { loc, weather, doing } */
+function bmAIStateBlock(c, actKind, extra) {
+  const lines = [];
+  lines.push(`【你此刻的状态（这是你自己真实的处境，不是玩家说的话；不要提「系统」「设定」这些词）】`);
+  lines.push(`现在时间：${_bmStateTimeText()}`);
+  const label = AI_ACT_LABEL[actKind];
+  if (label) lines.push(`你正在做的互动：${label}`);
+  const ex = extra || {};
+  if (ex.loc) lines.push(`你此刻所在：${_locPhrase(ex.loc)}`);
+  if (ex.weather) lines.push(`当地天气：${ex.weather.desc || ''}${ex.weather.temp != null ? ' ' + ex.weather.temp + '°C' : ''}`);
+  if (ex.doing) lines.push(`你手上的事：${ex.doing}`);
+  lines.push(`要求：这段话就是你自己要发起/正在参与的互动，别把它说成玩家让你做的；位置、天气、时间都以这里为准，不要自己另编一个城市。`);
+  return lines.join('\n');
+}
+
+async function aiSoftReply(c, instruction, cardFallback, actKind, actExtra) {
   try {
     const cfg = await loadAIConfig();
     if (cfg.chatApi && cfg.chatApi.url) {
-      const ctx = await buildCharAIContext(c.id, []);
-      const r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, [
-        { role: 'system', content: `你是角色扮演 AI，完全以角色身份、口吻输出，不要跳出角色，不要提“AI”“模型”。\n隐藏指令：若输出里有值得永久记住的事，可在最末尾另起一行输出 [[MEMO:一句话记忆]]（最多一条，没有就省略）。若玩家提到「和你们两人有关的重要日期」（生日/纪念日/生平大事日期），另起一行输出 [[ANNIV:日期|原因]]（日期写成 MM-DD 或 YYYY-MM-DD）。写 [[MEMO]]/[[ANNIV]] 时请用玩家在上下文里的昵称称呼玩家，不要写“玩家”二字。\n\n${ctx}` },
-        { role: 'user', content: instruction },
+      /* 20261205（玩家要求）：主动互动也必须能看到聊天里的图。
+         原来这里是 buildCharAIContext(c.id, []) 且完全不带图 —— 于是查岗、主动消息、
+         戳一戳、写这些「AI 自己发起的互动」里，AI 只看到「[玩家发了一张图片]」这行文字，
+         却看不到图本身，只能瞎猜或者当没看见。
+         现在：读最近 30 条真实消息 → 上下文用这批消息 → 附图按时间全带（带发送者标签）。 */
+      let _recent = [];
+      try { _recent = await idbGetMessagesByChar(c.id, 30); } catch (e) { _recent = []; }
+      const ctx = await buildCharAIContext(c.id, _recent);
+      const imgs = await collectMsgImageDataUrls(_recent, 0, { selfId: c.id });
+      /* 20261204：主动互动时追加「你此刻的状态」，让 AI 知道这是自己发起的、自己身在何处 */
+      const _stateBlock = actKind ? bmAIStateBlock(c, actKind, actExtra) : '';
+      const _stateSuffix = _stateBlock ? '\n\n' + _stateBlock : '';
+      const _visionNote = imgs.length
+        ? '\n【视觉输入】本条消息末尾按时间顺序附上了最近聊天里的图片/表情包，每张都标明了是「玩家发的」还是「你自己发的」。玩家发的图/表情包要真的看懂并自然回应其中内容，不要当成背景噪音。'
+        : '';
+      const _sysText = `你是角色扮演 AI，完全以角色身份、口吻输出，不要跳出角色，不要提“AI”“模型”。\n隐藏指令：若输出里有值得永久记住的事，可在最末尾另起一行输出 [[MEMO:一句话记忆]]（最多一条，没有就省略）。若玩家提到「和你们两人有关的重要日期」（生日/纪念日/生平大事日期），另起一行输出 [[ANNIV:日期|原因]]（日期写成 MM-DD 或 YYYY-MM-DD）。写 [[MEMO]]/[[ANNIV]] 时请用玩家在上下文里的昵称称呼玩家，不要写“玩家”二字。\n\n${ctx}${_stateSuffix}${_visionNote}`;
+      const _sysNoImg = `你是角色扮演 AI，完全以角色身份、口吻输出，不要跳出角色，不要提“AI”“模型”。\n隐藏指令：若输出里有值得永久记住的事，可在最末尾另起一行输出 [[MEMO:一句话记忆]]（最多一条，没有就省略）。若玩家提到「和你们两人有关的重要日期」（生日/纪念日/生平大事日期），另起一行输出 [[ANNIV:日期|原因]]（日期写成 MM-DD 或 YYYY-MM-DD）。写 [[MEMO]]/[[ANNIV]] 时请用玩家在上下文里的昵称称呼玩家，不要写“玩家”二字。\n\n${ctx}${_stateSuffix}`;
+      const _userMsg = imgs.length
+        ? { role: 'user', content: [
+            { type: 'text', text: instruction },
+            { type: 'text', text: `【附图（按时间顺序）】${imgs.map((im, i) => `第${i + 1}张=${im.label}`).join('；')}` },
+            ...imgs.map(im => ({ type: 'image_url', image_url: { url: im.dataUrl } })),
+          ] }
+        : { role: 'user', content: instruction };
+      let r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, [
+        { role: 'system', content: _sysText },
+        _userMsg,
       ], { temperature: 0.95 });
+      // 模型不支持视觉时去图重试一次（与聊天主链路一致，不能因为带图就让这次互动失败）
+      if (!r.ok && imgs.length) {
+        r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, [
+          { role: 'system', content: _sysNoImg },
+          { role: 'user', content: instruction },
+        ], { temperature: 0.95 });
+      }
       if (r.ok && r.text) {
         const parsed = parseAITags(r.text);
         if (parsed.memo) aiPalStoreMemo(c.id, parsed.memo);
@@ -45169,3 +46409,1371 @@ async function _ocMigrateGiftData() {
 
 /* 启动 */
 init();
+
+
+/* ============================================================
+   元旦苹果礼 · 二十四颗苹果的 SVG 生成器（20261206 接入）
+   ------------------------------------------------------------
+   来源：交接文档_20261205b_元旦苹果礼/apple_catalog.html（设计稿定稿版）
+   · 纯字符串拼装，无任何图片文件 / base64；一颗约 1.6–3KB
+   · 只在 IIFE 内，不污染 app.js 全局命名（SHAPES/LEAF/matXxx 全部私有）
+   · 对外只暴露 BM_APPLES.APPLES（24 款数据）与 BM_APPLES.makeApple(o)
+   · 成对款的 pair 字段互指；小颗（星子/引火/春芽）靠 scale 缩到配饰尺寸，
+     不要改成同样大小（改了就不是「一颗配一颗」的语义）
+   ============================================================ */
+const BM_APPLES = (function(){
+/* ============================================================
+   白日梦 · 元旦苹果图鉴生成器
+   ------------------------------------------------------------
+   与上一版的根本差别：不再「一个圆球换配色」。
+   每颗按材质分类，外形轮廓 + 光照方式 + 表面处理全部不同：
+     facet 棱面体  —— 直线段折角轮廓 + 刻面分割 + 硬边高光（水晶 / 紫晶 / 黑曜）
+     shard 冰晶体  —— 底部带冰锥尖角 + 内部裂纹气泡
+     round 圆果体  —— 圆润轮廓，再按材质分：
+         fruit 果皮（果点 + 露珠 + 柔光）
+         jade  玉（低对比 + 内透光 + 玉石流纹）
+         metal 金属（上下暗中间亮 + 条带反射 + 硬高光）
+         moon  月光（冷调 + 内嵌弯月）
+         pearl 珠光（多层虹彩带）
+         aurora 极光（流动光带）
+         lava  熔岩（深色底 + 双色发光裂纹）
+         frost 霜面（颗粒 + 雪花 + 粗糙感）
+         galaxy 星云（螺旋 + 星点）
+         petal 花瓣（层叠花瓣）
+         wing  虹彩翅（对称翅纹）
+   ============================================================ */
+
+/* ---------- 三种基础轮廓 ---------- */
+const SHAPES = {
+  /* 圆润果实 */
+  round: 'M100 60 C100 49 89 40 74 40 C53 40 40 60 40 90 '
+       + 'C40 125 60 160 82 160 C92 160 97 159 100 158 '
+       + 'C103 159 108 160 118 160 C140 160 160 125 160 90 '
+       + 'C160 60 147 40 126 40 C111 40 100 49 100 60 Z',
+  /* 棱面体：全部直线段，边缘是折角不是弧 */
+  facet: 'M100 58 L84 42 L64 37 L47 55 L37 86 L39 113 L52 141 '
+       + 'L71 157 L88 161 L100 157 L112 161 L129 157 L148 141 '
+       + 'L161 113 L163 86 L153 55 L136 37 L116 42 Z',
+  /* 冰晶体：左右下角各带一枚细长的冰棱尖刺 */
+  shard: 'M100 58 C100 48 88 39 73 39 C51 39 38 60 38 90 '
+       + 'C38 118 52 142 68 154 L62 174 L83 159 L100 158 '
+       + 'L117 159 L138 174 L132 154 C148 142 162 118 162 90 '
+       + 'C162 60 149 39 127 39 C112 39 100 48 100 58 Z',
+  /* 月牙形：整颗果身就是一弯月，开口朝右上（月引专用）
+     不能用两段 arc 拼 —— 同半径的弧对只能拼出「眼形」，必须走贝塞尔 */
+  lune: 'M148 38 C96 48 62 82 62 112 C62 148 96 174 146 170 '
+      + 'C118 148 108 128 112 108 C116 84 132 60 148 38 Z'
+};
+
+const LEAF = 'M100 46 C112 31 134 26 146 32 C140 46 118 55 100 46 Z';
+const LEAF_FACET = 'M101 52 L124 40 L148 34 L145 42 L124 50 Z'; // 棱面款的叶子也做成折角
+
+function rgba(hex, a){
+  const h = String(hex).replace('#','');
+  const n = parseInt(h.length===3 ? h.split('').map(c=>c+c).join('') : h, 16);
+  return `rgba(${(n>>16)&255},${(n>>8)&255},${n&255},${a})`;
+}
+
+/* ============================================================
+   一、棱面体材质（水晶 / 紫晶 / 黑曜）
+   ============================================================ */
+function matGem(kind){
+  /* 刻面分割线：全部从中心辐射到轮廓折角，做出"切割"观感 */
+  const ribs = `
+    <g stroke="#ffffff" fill="none" opacity=".16" stroke-width=".9">
+      <path d="M100 58 L100 157"/>
+      <path d="M64 37 L100 100 L136 37"/>
+      <path d="M47 55 L100 100 L153 55"/>
+      <path d="M37 86 L100 100 L163 86"/>
+      <path d="M52 141 L100 100 L148 141"/>
+      <path d="M84 42 L100 100 L116 42"/>
+    </g>`;
+
+  if (kind === 'crystal'){
+    return `
+      <!-- 高透面片：顶上两块最亮，左下最暗，制造折射差 -->
+      <path d="M100 58 L84 42 L64 37 L60 66 Z" fill="#fff" opacity=".30"/>
+      <path d="M64 37 L47 55 L58 86 L82 70 Z" fill="#fff" opacity=".16"/>
+      <path d="M47 55 L37 86 L56 102 L70 84 Z" fill="#fff" opacity=".07"/>
+      <path d="M37 86 L39 113 L58 132 L56 102 Z" fill="#3d6a8f" opacity=".16"/>
+      <path d="M100 58 L116 42 L136 37 L140 66 Z" fill="#fff" opacity=".24"/>
+      <path d="M136 37 L153 55 L142 86 L118 70 Z" fill="#dff0ff" opacity=".12"/>
+      <path d="M153 55 L163 86 L144 102 L142 86 Z" fill="#fff" opacity=".09"/>
+      <path d="M163 86 L161 113 L142 132 L144 102 Z" fill="#2d5a80" opacity=".14"/>
+      <path d="M82 70 L100 58 L118 70 L100 88 Z" fill="#fff" opacity=".34"/>
+      <path d="M56 102 L70 84 L100 88 L100 130 Z" fill="#fff" opacity=".10"/>
+      <path d="M144 102 L142 86 L100 88 L100 130 Z" fill="#9dd0f0" opacity=".10"/>
+      <path d="M39 113 L58 132 L100 130 L100 157 Z" fill="#20496b" opacity=".12"/>
+      ${ribs}
+      <!-- 内部一道彩虹折射 -->
+      <path d="M52 120 Q78 96 100 112 Q122 128 146 104" stroke="#ffe0a0" stroke-width="2.4" fill="none" opacity=".22"/>
+      <path d="M52 126 Q78 102 100 118 Q122 134 146 110" stroke="#a0e0ff" stroke-width="2" fill="none" opacity=".2"/>`;
+  }
+
+  if (kind === 'amethyst'){
+    return `
+      <path d="M100 58 L84 42 L64 37 L60 66 Z" fill="#f6e4ff" opacity=".42"/>
+      <path d="M64 37 L47 55 L58 86 L82 70 Z" fill="#d9b6fb" opacity=".26"/>
+      <path d="M47 55 L37 86 L56 102 L70 84 Z" fill="#7d3fb8" opacity=".3"/>
+      <path d="M37 86 L39 113 L58 132 L56 102 Z" fill="#3d1370" opacity=".42"/>
+      <path d="M100 58 L116 42 L136 37 L140 66 Z" fill="#e9caff" opacity=".3"/>
+      <path d="M136 37 L153 55 L142 86 L118 70 Z" fill="#b284ea" opacity=".22"/>
+      <path d="M153 55 L163 86 L144 102 L142 86 Z" fill="#6f2fa8" opacity=".28"/>
+      <path d="M163 86 L161 113 L142 132 L144 102 Z" fill="#2f0d58" opacity=".44"/>
+      <path d="M82 70 L100 58 L118 70 L100 88 Z" fill="#fbf3ff" opacity=".46"/>
+      <path d="M56 102 L70 84 L100 88 L100 130 Z" fill="#a875de" opacity=".16"/>
+      <path d="M144 102 L142 86 L100 88 L100 130 Z" fill="#5a2196" opacity=".22"/>
+      <path d="M39 113 L58 132 L100 130 L100 157 Z" fill="#1d0640" opacity=".34"/>
+      ${ribs}
+      <!-- 晶体内部发光核心 -->
+      <ellipse cx="100" cy="96" rx="20" ry="24" fill="#e5b8ff" opacity=".28"/>
+      <ellipse cx="100" cy="96" rx="9" ry="12" fill="#ffffff" opacity=".3"/>`;
+  }
+
+  /* 星髓黑曜：哑黑石面 + 锐利白边 + 金线星座 */
+  return `
+    <path d="M100 58 L84 42 L64 37 L60 66 Z" fill="#6a5b86" opacity=".28"/>
+    <path d="M64 37 L47 55 L58 86 L82 70 Z" fill="#3b3050" opacity=".3"/>
+    <path d="M37 86 L39 113 L58 132 L56 102 Z" fill="#000" opacity=".3"/>
+    <path d="M100 58 L116 42 L136 37 L140 66 Z" fill="#544870" opacity=".24"/>
+    <path d="M153 55 L163 86 L144 102 L142 86 Z" fill="#000" opacity=".26"/>
+    <path d="M82 70 L100 58 L118 70 L100 88 Z" fill="#8a78a8" opacity=".34"/>
+    <path d="M56 102 L70 84 L100 88 L100 130 Z" fill="#000" opacity=".22"/>
+    ${ribs}
+    <g stroke="#f5cf7e" stroke-width="1.7" fill="none" opacity=".9" stroke-linejoin="round">
+      <path d="M66 94 L92 76 L120 96 L104 126 L76 134 Z"/>
+      <path d="M92 76 L100 108 L120 96"/>
+      <path d="M66 94 L100 108 L104 126"/>
+      <path d="M120 96 L138 118 L112 144"/>
+      <path d="M76 134 L100 108 L112 144"/>
+    </g>
+    <g fill="#fff0c6">
+      <circle cx="66" cy="94" r="3"/><circle cx="92" cy="76" r="2.4"/>
+      <circle cx="120" cy="96" r="3.2"/><circle cx="100" cy="108" r="2.1"/>
+      <circle cx="104" cy="126" r="2.6"/><circle cx="76" cy="134" r="2.2"/>
+      <circle cx="138" cy="118" r="2.4"/><circle cx="112" cy="144" r="2"/>
+    </g>
+    <!-- 石面锐利反光：一道窄白高光，不做柔化，才有石头感 -->
+    <path d="M74 52 L92 66 L88 74 L70 60 Z" fill="#fff" opacity=".5"/>
+    <path d="M96 44 L104 50 L100 56 L93 50 Z" fill="#fff" opacity=".34"/>`;
+}
+
+/* ============================================================
+   二、圆果体的各种材质
+   ============================================================ */
+
+/* 果皮（红富士 / 樱霞）：果点 + 露珠 */
+function matFruit(color, spots){
+  return `
+    <g fill="${spots}" opacity=".26">
+      <circle cx="70" cy="78" r="1.2"/><circle cx="88" cy="66" r="1"/><circle cx="106" cy="70" r="1.3"/>
+      <circle cx="124" cy="80" r="1"/><circle cx="136" cy="98" r="1.2"/><circle cx="62" cy="104" r="1.1"/>
+      <circle cx="80" cy="118" r="1.3"/><circle cx="98" cy="106" r="1"/><circle cx="118" cy="126" r="1.2"/>
+      <circle cx="138" cy="128" r="1"/><circle cx="86" cy="142" r="1.1"/><circle cx="112" cy="146" r="1"/>
+      <circle cx="58" cy="128" r="1"/><circle cx="130" cy="66" r="1.1"/>
+    </g>
+    <g>
+      <ellipse cx="72" cy="112" rx="4.8" ry="6.2" fill="#fff" opacity=".4"/>
+      <ellipse cx="71" cy="110" rx="1.6" ry="2.1" fill="#fff" opacity=".9"/>
+      <ellipse cx="126" cy="76" rx="3.6" ry="4.6" fill="#fff" opacity=".36"/>
+      <ellipse cx="125.5" cy="74.5" rx="1.2" ry="1.6" fill="#fff" opacity=".85"/>
+      <ellipse cx="96" cy="50" rx="2.4" ry="1.8" fill="#fff" opacity=".3"/>
+    </g>
+    <ellipse cx="78" cy="70" rx="26" ry="14" fill="#fff" opacity=".3"/>`;
+}
+
+/* 玉：温润 = 低对比 + 中心内透光 + 柔和玉石流纹 + 绝不硬边 */
+function matJade(){
+  return `
+    <!-- 内透光：玉的核心是"里面在发光"，不是"表面在反光" -->
+    <ellipse cx="96" cy="104" rx="46" ry="44" fill="#eaffc8" opacity=".16" filter="url(#JB)"/>
+    <ellipse cx="96" cy="106" rx="26" ry="26" fill="#f4ffe0" opacity=".2" filter="url(#JB)"/>
+    <!-- 玉石流纹：极浅的絮状线，几乎看不见但有 -->
+    <g stroke="#ffffff" fill="none" opacity=".13" stroke-width="2.6" stroke-linecap="round">
+      <path d="M52 96 Q76 84 92 104 Q108 124 140 112"/>
+      <path d="M60 128 Q84 118 100 134"/>
+      <path d="M74 62 Q92 74 112 62"/>
+    </g>
+    <g stroke="#2f5522" fill="none" opacity=".1" stroke-width="1.6" stroke-linecap="round">
+      <path d="M54 110 Q78 100 96 118 Q114 136 142 126"/>
+    </g>
+    <!-- 玉的"棉"：一点点灰白絮点 -->
+    <g fill="#ffffff" opacity=".1">
+      <circle cx="84" cy="80" r="4"/><circle cx="118" cy="120" r="5"/>
+      <circle cx="70" cy="126" r="3.4"/><circle cx="126" cy="72" r="3"/>
+    </g>
+    <!-- 柔和高光：大范围、低透明度，边缘完全化开 -->
+    <ellipse cx="74" cy="70" rx="34" ry="26" fill="url(#JHL)"/>`;
+}
+
+/* 金属：上下压暗、腰线一条宽亮带（金属的反射是"水平宽带"，不是细密木纹） */
+function matMetal(){
+  return `
+    <rect x="26" y="0" width="160" height="54" fill="#2a1a00" opacity=".4"/>
+    <rect x="26" y="148" width="160" height="44" fill="#2a1a00" opacity=".44"/>
+    <rect x="26" y="80" width="160" height="28" fill="#fffbe0" opacity=".4"/>
+    <!-- 只有三条宽反射带，宁少不密 -->
+    <g stroke="#fff6d0" fill="none" opacity=".24">
+      <path d="M28 90 Q100 82 174 90" stroke-width="10"/>
+      <path d="M28 118 Q100 111 174 118" stroke-width="5"/>
+    </g>
+    <g stroke="#6b4a08" fill="none" opacity=".2">
+      <path d="M28 136 Q100 129 172 136" stroke-width="8"/>
+    </g>
+    <!-- 硬高光结块：金属才会这么亮这么"死" -->
+    <ellipse cx="74" cy="72" rx="12" ry="5" fill="#ffffff" opacity=".62" transform="rotate(-12 74 72)"/>
+    <ellipse cx="120" cy="126" rx="7" ry="3" fill="#ffffff" opacity=".42" transform="rotate(10 120 126)"/>
+    <!-- 边缘轮廓光 -->
+    <path d="M40 90 C40 62 56 42 78 41" stroke="#fff8dc" stroke-width="2.6" fill="none" opacity=".6"/>`;
+}
+
+/* 月华银：冷调 + 内嵌弯月（用 mask 做双圆差集，弧线路径在不同浏览器里容易算歪） */
+function matMoon(id){
+  const m = `${id}-mm`;
+  return `
+    <defs>
+      <mask id="${m}" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="200">
+        <circle cx="100" cy="102" r="32" fill="#ffffff"/>
+        <circle cx="114" cy="94" r="27" fill="#000000"/>
+      </mask>
+    </defs>
+    <ellipse cx="100" cy="106" rx="48" ry="46" fill="#dfeaff" opacity=".24" filter="url(#JB)"/>
+    <!-- 月牙外晕 -->
+    <circle cx="100" cy="102" r="32" fill="#cfe4ff" opacity=".6" filter="url(#JB)" mask="url(#${m})"/>
+    <!-- 月牙本体：深灰蓝，在白果身上必须够重才看得见 -->
+    <circle cx="100" cy="102" r="32" fill="#394e66" mask="url(#${m})"/>
+    <!-- 外缘受光线 -->
+    <circle cx="100" cy="102" r="32" fill="none" stroke="#ffffff" stroke-width="1.9" opacity=".88" mask="url(#${m})"/>
+    <circle cx="100" cy="102" r="27.5" fill="none" stroke="#ffffff" stroke-width="1" opacity=".35" mask="url(#${m})"/>
+    <g fill="#ffffff" opacity=".7">
+      <circle cx="66" cy="90" r="1.6"/><circle cx="140" cy="112" r="1.4"/>
+      <circle cx="84" cy="144" r="1.3"/><circle cx="120" cy="60" r="1.4"/>
+      <circle cx="152" cy="84" r="1.1"/><circle cx="56" cy="66" r="1"/>
+    </g>
+    <ellipse cx="70" cy="64" rx="26" ry="18" fill="url(#JHL)"/>`;
+}
+
+/* 珠光：多层虹彩带，像贝壳内壁 */
+function matPearl(){
+  return `
+    <g fill="none" stroke-width="6" opacity=".36">
+      <path d="M44 112 Q100 88 156 112" stroke="#7ef2e0"/>
+      <path d="M44 124 Q100 102 156 124" stroke="#b78cf5"/>
+      <path d="M48 136 Q100 118 152 136" stroke="#ffb3d9"/>
+      <path d="M50 100 Q100 78 150 100" stroke="#8fd0ff"/>
+      <path d="M54 88 Q100 68 146 88" stroke="#d8f7ff" stroke-width="3.4" opacity=".5"/>
+    </g>
+    <g fill="#ffffff" opacity=".62">
+      <circle cx="74" cy="84" r="2.8"/><circle cx="92" cy="70" r="1.7"/>
+      <circle cx="126" cy="82" r="2.3"/><circle cx="112" cy="134" r="1.9"/>
+      <circle cx="68" cy="128" r="1.6"/><circle cx="140" cy="118" r="1.4"/>
+    </g>
+    <ellipse cx="76" cy="70" rx="28" ry="20" fill="url(#JHL)"/>`;
+}
+
+/* 极光：流动光带 + 极光雾 */
+function matAurora(){
+  return `
+    <ellipse cx="100" cy="104" rx="50" ry="44" fill="#7cf0c8" opacity=".14" filter="url(#JB)"/>
+    <g fill="none" stroke-linecap="round">
+      <path d="M44 112 Q74 72 100 102 Q126 132 156 94" stroke="#8ef2c0" stroke-width="7" opacity=".6"/>
+      <path d="M44 124 Q74 86 100 116 Q126 146 156 106" stroke="#7fd0ff" stroke-width="4.5" opacity=".5"/>
+      <path d="M48 98 Q78 64 102 92 Q128 120 154 84" stroke="#c9a6ff" stroke-width="3.4" opacity=".55"/>
+      <path d="M52 134 Q80 116 104 130 Q128 144 152 128" stroke="#a8ffe0" stroke-width="2.2" opacity=".45"/>
+    </g>
+    <ellipse cx="98" cy="92" rx="34" ry="20" fill="#d8fff0" opacity=".14"/>`;
+}
+
+/* 熔岩：深色壳 + 双色发光裂纹（外深红、内亮黄，做出"烧穿"感） */
+function matLava(){
+  return `
+    <ellipse cx="100" cy="112" rx="40" ry="34" fill="#5c0f04" opacity=".34"/>
+    <g stroke-linecap="round" fill="none">
+      <path d="M56 120 L74 98 L64 82" stroke="#a82304" stroke-width="4.6" opacity=".95"/>
+      <path d="M74 98 L96 112 L110 92 L128 110" stroke="#a82304" stroke-width="5" opacity=".95"/>
+      <path d="M110 92 L134 74" stroke="#a82304" stroke-width="3.6" opacity=".9"/>
+      <path d="M96 112 L92 140 L112 152" stroke="#a82304" stroke-width="4.2" opacity=".9"/>
+      <path d="M128 110 L146 130" stroke="#a82304" stroke-width="3.4" opacity=".85"/>
+      <path d="M64 82 L60 62" stroke="#a82304" stroke-width="2.6" opacity=".8"/>
+    </g>
+    <g stroke-linecap="round" fill="none">
+      <path d="M56 120 L74 98 L64 82" stroke="#ffe7a0" stroke-width="1.9"/>
+      <path d="M74 98 L96 112 L110 92 L128 110" stroke="#ffd45c" stroke-width="2.1"/>
+      <path d="M110 92 L134 74" stroke="#ffe7a0" stroke-width="1.6"/>
+      <path d="M96 112 L92 140 L112 152" stroke="#ffb347" stroke-width="1.8"/>
+      <path d="M128 110 L146 130" stroke="#ffe7a0" stroke-width="1.5"/>
+      <path d="M64 82 L60 62" stroke="#ffd45c" stroke-width="1.2"/>
+    </g>
+    <ellipse cx="86" cy="130" rx="30" ry="18" fill="#ff9a3c" opacity=".2"/>`;
+}
+
+/* 霜面：粗糙颗粒 + 雪花 + 低透雾，质感是"表面有粉"
+   注：颗粒用大量小圆点铺，靠密度做出哑光霜层 */
+function matFrost(){
+  let grains = '';
+  let seed = 77;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let i = 0; i < 90; i++){
+    const x = (44 + rnd() * 112).toFixed(1);
+    const y = (46 + rnd() * 112).toFixed(1);
+    grains += `<circle cx="${x}" cy="${y}" r="${(0.6 + rnd() * 1.1).toFixed(1)}" fill="#a8c6dc" opacity="${(0.18 + rnd() * 0.4).toFixed(2)}"/>`;
+  }
+  return `
+    <ellipse cx="100" cy="100" rx="58" ry="58" fill="#ffffff" opacity=".14" filter="url(#JB)"/>
+    ${grains}
+    <!-- 雪花：白色描边在白果身上会消失，改用浅蓝灰 -->
+    <g stroke="#8fbcd8" stroke-width="1.6" fill="none" opacity=".9" stroke-linecap="round">
+      <g transform="translate(76,92)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+      <g transform="translate(114,78) scale(.9)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+      <g transform="translate(98,126) scale(.78)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+      <g transform="translate(132,122) scale(.62)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+    </g>
+    <g stroke="#ffffff" stroke-width=".8" fill="none" opacity=".55" stroke-linecap="round">
+      <g transform="translate(76,92)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+      <g transform="translate(114,78) scale(.9)"><path d="M0 -7.5 V7.5 M-6.5 -3.8 L6.5 3.8 M-6.5 3.8 L6.5 -3.8"/></g>
+    </g>`;
+}
+
+/* 星云：螺旋 + 星点 + 中心的核 */
+function matGalaxy(){
+  return `
+    <ellipse cx="100" cy="104" rx="46" ry="44" fill="#7a4fd8" opacity=".18" filter="url(#JB)"/>
+    <g fill="none" opacity=".75" stroke-linecap="round">
+      <path d="M100 108 Q76 96 84 80 Q94 62 118 72 Q140 84 128 106 Q114 126 90 118 Q68 110 76 92"
+            stroke="#c9a6ff" stroke-width="4.6"/>
+      <path d="M100 108 Q86 100 92 88 Q100 74 114 82 Q128 92 120 106 Q110 118 96 112"
+            stroke="#8fd8ff" stroke-width="2.8"/>
+    </g>
+    <circle cx="100" cy="100" r="4.6" fill="#fff" opacity=".95"/>
+    <circle cx="100" cy="100" r="11" fill="#fff" opacity=".2"/>
+    <g fill="#ffffff">
+      <circle cx="70" cy="96" r="1.6" opacity=".85"/><circle cx="140" cy="120" r="1.5" opacity=".75"/>
+      <circle cx="88" cy="132" r="1.2" opacity=".75"/><circle cx="118" cy="146" r="1.1" opacity=".65"/>
+      <circle cx="60" cy="76" r="1.2" opacity=".65"/><circle cx="134" cy="64" r="1.1" opacity=".6"/>
+      <circle cx="152" cy="88" r="1" opacity=".5"/><circle cx="56" cy="118" r="1" opacity=".5"/>
+    </g>`;
+}
+
+/* 花瓣：只做极淡的层叠暗示，花环才是主角（花瓣画重了会变成蒜头） */
+function matPetal(){
+  return `
+    <g fill="#ffffff" opacity=".13">
+      <path d="M100 62 C86 58 74 68 76 84 C78 100 92 104 100 92 Z"/>
+      <path d="M100 62 C114 58 126 68 124 84 C122 100 108 104 100 92 Z"/>
+      <path d="M76 84 C62 82 54 96 60 112 C66 128 82 126 88 110 Z"/>
+      <path d="M124 84 C138 82 146 96 140 112 C134 128 118 126 112 110 Z"/>
+      <path d="M88 110 C80 124 88 142 100 140 C112 142 120 124 112 110 Z"/>
+    </g>
+    <g stroke="#e2cbf0" fill="none" opacity=".18" stroke-width=".9">
+      <path d="M100 62 C86 58 74 68 76 84 C78 100 92 104 100 92 Z"/>
+      <path d="M100 62 C114 58 126 68 124 84 C122 100 108 104 100 92 Z"/>
+      <path d="M76 84 C62 82 54 96 60 112 C66 128 82 126 88 110 Z"/>
+      <path d="M124 84 C138 82 146 96 140 112 C134 128 118 126 112 110 Z"/>
+      <path d="M88 110 C80 124 88 142 100 140 C112 142 120 124 112 110 Z"/>
+    </g>
+    <ellipse cx="100" cy="100" rx="10" ry="10" fill="#fffafd" opacity=".3"/>
+    <ellipse cx="100" cy="100" rx="5" ry="5" fill="#ecd2fb" opacity=".32"/>`;
+}
+
+/* 虹彩翅：对称翅纹 + 虹彩填充 */
+function matWing(){
+  return `
+    <g fill="#c3a3f0" opacity=".44">
+      <path d="M100 108 C86 92 72 84 66 96 C60 108 74 126 100 118 Z"/>
+      <path d="M100 108 C114 92 128 84 134 96 C140 108 126 126 100 118 Z"/>
+      <path d="M100 118 C88 126 78 134 82 144 C88 154 100 142 100 126 Z"/>
+      <path d="M100 118 C112 126 122 134 118 144 C112 154 100 142 100 126 Z"/>
+    </g>
+    <g fill="#8ce8dc" opacity=".3">
+      <path d="M100 108 C88 96 78 90 74 98 C70 108 80 120 100 116 Z"/>
+      <path d="M100 108 C112 96 122 90 126 98 C130 108 120 120 100 116 Z"/>
+    </g>
+    <g stroke="#6b3fc8" fill="none" stroke-width="1.5" opacity=".85" stroke-linejoin="round">
+      <path d="M100 108 C86 92 72 84 66 96 C60 108 74 126 100 118 Z"/>
+      <path d="M100 108 C114 92 128 84 134 96 C140 108 126 126 100 118 Z"/>
+      <path d="M100 118 C88 126 78 134 82 144 C88 154 100 142 100 126 Z"/>
+      <path d="M100 118 C112 126 122 134 118 144 C112 154 100 142 100 126 Z"/>
+    </g>
+    <g fill="#fff" opacity=".55">
+      <circle cx="82" cy="98" r="1.6"/><circle cx="118" cy="98" r="1.6"/>
+      <circle cx="90" cy="136" r="1.2"/><circle cx="110" cy="136" r="1.2"/>
+    </g>
+    <path d="M100 90 V132" stroke="#f5e6ff" stroke-width="2" opacity=".7"/>`;
+}
+
+/* ============================================================
+   成对的四组：日冕/月引、夜空/星子、余烬/引火、冻土/春芽
+   每对之间靠形状与光互相咬住，不是换个配色
+   ============================================================ */
+
+/* 日冕：果心里烧着一轮太阳，光线从核里透出来（离了月引会暗） */
+function matSun(id){
+  let rays = '';
+  for (let i = 0; i < 18; i++){
+    const a = (i / 18) * Math.PI * 2;
+    const r2 = 54 + (i % 3) * 7;
+    const x1 = (100 + Math.cos(a) * 26).toFixed(1), y1 = (100 + Math.sin(a) * 26).toFixed(1);
+    const x2 = (100 + Math.cos(a) * r2).toFixed(1),  y2 = (100 + Math.sin(a) * r2).toFixed(1);
+    rays += `<path d="M${x1} ${y1} L${x2} ${y2}"/>`;
+  }
+  return `
+    <defs>
+      <radialGradient id="${id}-core">
+        <stop offset="0" stop-color="#fffdf0"/>
+        <stop offset="38%" stop-color="#ffd166"/>
+        <stop offset="72%" stop-color="#ff9f2e" stop-opacity=".55"/>
+        <stop offset="100%" stop-color="#ff7a1c" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <g stroke="#ffe0a0" stroke-width="1.5" opacity=".5" stroke-linecap="round">${rays}</g>
+    <circle cx="100" cy="100" r="48" fill="url(#${id}-core)" opacity=".92"/>
+    <circle cx="100" cy="100" r="14" fill="#fffdf4"/>
+    <circle cx="100" cy="100" r="14" fill="none" stroke="#ffcf6a" stroke-width="2" opacity=".85"/>
+    <circle cx="100" cy="100" r="22" fill="none" stroke="#ffe1a0" stroke-width="1.2" opacity=".45"/>`;
+}
+
+/* 月引：整颗就是一弯月，表面带环形山（配对日冕的圆） */
+function matLune(){
+  /* 20261206i：月引重画。旧的是一层浅蓝平涂 + 几个灰点，放在白纸贺卡上几乎看不见、
+     也不像果子。这一版给足三样东西：内缘的厚度、月面凹下去的环形山（坑压深 + 右下补亮边）、
+     以及薄的那头一层暖白透光 —— 白纸上才立得住。坐标都落在月牙"腹部"（x 62~112），
+     不会跨进右上那道缺口里被裁掉。 */
+  return `
+    <!-- 内缘厚度：沿缺口那道线压深，月牙才是一块有边的果肉，不是一张纸片 -->
+    <path d="M146 170 C118 148 108 128 112 108 C116 84 132 60 148 38"
+          fill="none" stroke="#5d7188" stroke-width="14" opacity=".22" stroke-linecap="round"/>
+    <path d="M146 170 C118 148 108 128 112 108 C116 84 132 60 148 38"
+          fill="none" stroke="#8ba0b8" stroke-width="4.5" opacity=".34" stroke-linecap="round"/>
+    <!-- 环形山：坑压深、右下补一道亮边，看着是凹进去的 -->
+    <g>
+      <circle cx="88" cy="108" r="12.5" fill="#93a7c0" opacity=".46"/>
+      <path d="M77.5 114 C83 120 92 121.5 98.5 117" fill="none" stroke="#f6fbff"
+            stroke-width="1.7" opacity=".52" stroke-linecap="round"/>
+      <circle cx="78" cy="136" r="8.2" fill="#93a7c0" opacity=".4"/>
+      <path d="M71.5 140.5 C75.5 144.5 81 144.5 84.5 141.5" fill="none" stroke="#f6fbff"
+            stroke-width="1.3" opacity=".46" stroke-linecap="round"/>
+      <circle cx="96" cy="158" r="5.4" fill="#93a7c0" opacity=".36"/>
+      <circle cx="96" cy="128" r="4.2" fill="#a3b5cb" opacity=".32"/>
+      <circle cx="70" cy="84" r="4.6" fill="#93a7c0" opacity=".3"/>
+    </g>
+    <!-- 坑底积一点月光：极小的亮点，别铺满 -->
+    <g fill="#ffffff" opacity=".55">
+      <circle cx="84" cy="104" r="2.6"/><circle cx="75" cy="133" r="1.7"/>
+      <circle cx="94" cy="156" r="1.2"/>
+    </g>
+    <!-- 薄的那头透光：暖白，不是冷白（冷白在白纸上等于没有） -->
+    <ellipse cx="126" cy="66" rx="11" ry="15" fill="#fff3d8" opacity=".30" transform="rotate(34 126 66)"/>
+    <ellipse cx="112" cy="92" rx="7" ry="26" fill="#ffffff" opacity=".14" transform="rotate(40 112 92)"/>
+    <!-- 月面上撒几颗小星：跟夜空、星子是一路的 -->
+    <g fill="#ffffff" opacity=".5">
+      <circle cx="100" cy="82" r="1"/><circle cx="92" cy="146" r=".9"/>
+    </g>
+    <path d="M104 72 L104 79 M100.5 75.5 L107.5 75.5" stroke="#ffffff" stroke-width=".9"
+          opacity=".45" stroke-linecap="round"/>
+    <!-- 原有的两道细纹留着，颜色加深一点，不然在白纸上完全不见 -->
+    <g stroke="#7e91a8" fill="none" opacity=".34" stroke-linecap="round">
+      <path d="M68 116 C76 124 84 127 94 127" stroke-width="1"/>
+      <path d="M74 150 C82 156 90 158 98 157" stroke-width=".8"/>
+    </g>`;
+}
+
+/* 夜空：皮下面全是星，越往里越密 */
+function matNight(){
+  let seed = 4127;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let dots = '';
+  for (let i = 0; i < 96; i++){
+    const x = (42 + rnd() * 116).toFixed(1);
+    const y = (44 + rnd() * 118).toFixed(1);
+    dots += `<circle cx="${x}" cy="${y}" r="${(0.45 + rnd() * 1.05).toFixed(2)}" opacity="${(0.28 + rnd() * 0.62).toFixed(2)}"/>`;
+  }
+  return `
+    <g fill="#eaf2ff">${dots}</g>
+    <g transform="translate(112,56)" fill="#fff" opacity=".92">
+      <path d="M0 -7.5 L1.7 -1.7 L7.5 0 L1.7 1.7 L0 7.5 L-1.7 1.7 L-7.5 0 L-1.7 -1.7 Z"/>
+    </g>`;
+}
+
+/* 星子：小颗，里面只有一颗星，会慢慢挪 */
+function matStarlet(){
+  return `
+    <ellipse cx="100" cy="100" rx="32" ry="32" fill="#bfe2ff" opacity=".38" filter="url(#JB)"/>
+    <g transform="translate(100,100)">
+      <path d="M0 -22 L4.6 -4.6 L22 0 L4.6 4.6 L0 22 L-4.6 4.6 L-22 0 L-4.6 -4.6 Z" fill="#ffffff" opacity=".9"/>
+      <path d="M0 -13 L2.6 -2.6 L13 0 L2.6 2.6 L0 13 L-2.6 2.6 L-13 0 L-2.6 -2.6 Z" fill="#eaf7ff"/>
+    </g>
+    <circle cx="100" cy="100" r="4.2" fill="#ffffff"/>
+    <circle cx="100" cy="100" r="9" fill="#ffffff" opacity=".28" filter="url(#JB)"/>`;
+}
+
+/* 余烬：黑皮裂开，缝里还有火；自己点不着 */
+function matEmber(){
+  return `
+    <g stroke="#ff8a3c" fill="none" stroke-linecap="round" opacity=".85">
+      <path d="M58 98 L76 110 L70 130" stroke-width="2.6"/>
+      <path d="M76 110 L98 100 L114 118" stroke-width="2.2"/>
+      <path d="M114 118 L136 106 L148 124" stroke-width="2"/>
+      <path d="M98 100 L94 76" stroke-width="1.7"/>
+      <path d="M76 110 L60 126" stroke-width="1.5"/>
+    </g>
+    <g stroke="#ffe0a8" fill="none" stroke-linecap="round" opacity=".9">
+      <path d="M58 98 L76 110" stroke-width="1"/>
+      <path d="M114 118 L136 106" stroke-width=".9"/>
+    </g>
+    <ellipse cx="98" cy="110" rx="34" ry="26" fill="#ff7a2e" opacity=".2" filter="url(#JB)"/>
+    <ellipse cx="98" cy="110" rx="13" ry="9" fill="#ffb35c" opacity=".3" filter="url(#JB)"/>`;
+}
+
+/* 引火：一小颗，心里揣着一点火苗 */
+function matTaper(id){
+  return `
+    <defs>
+      <radialGradient id="${id}-fl">
+        <stop offset="0" stop-color="#fffbe8"/>
+        <stop offset="55%" stop-color="#ffd166" stop-opacity=".8"/>
+        <stop offset="100%" stop-color="#ff9f2e" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <ellipse cx="100" cy="102" rx="32" ry="32" fill="url(#${id}-fl)" opacity=".85"/>
+    <!-- 火苗：外焰宽、内焰亮、顶上带一点飘 -->
+    <path d="M100 76 C104 86 111 94 111 103 C111 113 106 120 100 120 C94 120 89 113 89 103 C89 94 96 86 100 76 Z" fill="#ffd873" opacity=".9"/>
+    <path d="M100 84 C103 92 107 98 107 104 C107 111 104 116 100 116 C96 116 93 111 93 104 C93 98 97 92 100 84 Z" fill="#fff3c4"/>
+    <path d="M100 94 C102 99 103.4 102 103.4 105 C103.4 109 101.8 111 100 111 C98.2 111 96.6 109 96.6 105 C96.6 102 98 99 100 94 Z" fill="#fffdf2"/>`;
+}
+
+/* 冻土：灰、硬、敲着闷；底下比上面暖 */
+function matSoil(){
+  return `
+    <g stroke="#e8eef2" fill="none" opacity=".3" stroke-linecap="round">
+      <path d="M56 94 L74 102 L70 120 L82 134" stroke-width="1"/>
+      <path d="M74 102 L96 96 L110 112" stroke-width=".85"/>
+      <path d="M110 112 L132 100" stroke-width=".8"/>
+      <path d="M118 130 L136 138" stroke-width=".75"/>
+      <path d="M60 132 L70 148" stroke-width=".7"/>
+    </g>
+    <!-- 顶部偏左一道裂口，露出底下是暗的（别被梗叶挡住） -->
+    <path d="M70 46 C74 60 82 66 92 62 C86 52 78 46 70 46 Z" fill="#0e0a09" opacity=".62"/>
+    <g fill="#5a4a3a" opacity=".28">
+      <circle cx="66" cy="132" r="1.6"/><circle cx="132" cy="90" r="1.4"/>
+      <circle cx="88" cy="148" r="1.2"/><circle cx="124" cy="126" r="1.3"/>
+      <circle cx="104" cy="86" r="1.1"/>
+    </g>`;
+}
+
+/* 春芽：芽从皮里顶出来，皮还是那层皮 */
+function matSprout(){
+  return `
+    <ellipse cx="100" cy="104" rx="44" ry="44" fill="#eafbe0" opacity=".24" filter="url(#JB)"/>
+    <g stroke="#8ec46a" fill="none" opacity=".32" stroke-linecap="round">
+      <path d="M100 110 C96 124 100 140 106 152" stroke-width="1.6"/>
+      <path d="M100 110 C92 120 86 130 84 142" stroke-width="1.2"/>
+      <path d="M100 110 C108 118 116 126 120 138" stroke-width="1"/>
+    </g>`;
+}
+
+/* 冰：气泡 + 裂纹（用于 shard 外形） */
+function matIce(){
+  return `
+    <g fill="#ffffff" opacity=".62">
+      <circle cx="78" cy="96" r="3.4"/><circle cx="92" cy="126" r="2.2"/>
+      <circle cx="118" cy="88" r="2.8"/><circle cx="130" cy="120" r="1.9"/>
+      <circle cx="68" cy="132" r="1.7"/><circle cx="108" cy="140" r="2.5"/>
+      <circle cx="146" cy="104" r="1.5"/><circle cx="84" cy="72" r="1.4"/>
+    </g>
+    <g stroke="#ffffff" fill="none" opacity=".45" stroke-width="1.3">
+      <path d="M58 84 Q80 100 74 130"/>
+      <path d="M140 80 Q120 106 132 138"/>
+      <path d="M100 52 L96 84 L108 96"/>
+      <path d="M60 150 L74 156"/>
+    </g>
+    <ellipse cx="86" cy="66" rx="24" ry="14" fill="#fff" opacity=".3"/>
+    <!-- 冰锥高光：让尖角有"玻璃断裂面"的反光 -->
+    <path d="M66 152 L56 168 L72 160 Z" fill="#fff" opacity=".4"/>
+    <path d="M134 152 L144 168 L128 160 Z" fill="#fff" opacity=".4"/>`;
+}
+
+/* ============================================================
+   三、光照：按材质分组，不该用同一套高光
+   ============================================================ */
+function lighting(id, mode){
+  const b = `url(#${id}-b)`;
+  if (mode === 'fruit') return `
+    <ellipse cx="100" cy="66" rx="17" ry="9" fill="#000" opacity=".16" filter="${b}"/>
+    <ellipse cx="150" cy="146" rx="48" ry="40" fill="#000" opacity=".16" filter="${b}"/>
+    <ellipse cx="50" cy="112" rx="13" ry="46" fill="#000" opacity=".09" filter="${b}"/>
+    <ellipse cx="152" cy="112" rx="11" ry="42" fill="#000" opacity=".08" filter="${b}"/>
+    <ellipse cx="76" cy="74" rx="27" ry="35" fill="url(#${id}-hl)"/>
+    <ellipse cx="65" cy="62" rx="7" ry="5" fill="#fff" opacity=".48" transform="rotate(-24 65 62)"/>
+    <ellipse cx="136" cy="102" rx="7" ry="30" fill="#fff" opacity=".09" filter="${b}"/>`;
+  if (mode === 'jade') return `
+    <ellipse cx="100" cy="66" rx="20" ry="11" fill="#000" opacity=".11" filter="${b}"/>
+    <ellipse cx="152" cy="142" rx="46" ry="38" fill="#000" opacity=".1" filter="${b}"/>
+    <ellipse cx="100" cy="158" rx="40" ry="9" fill="#000" opacity=".1" filter="${b}"/>
+    <ellipse cx="74" cy="72" rx="36" ry="30" fill="url(#JHL)"/>`;
+  if (mode === 'metal') return `
+    <ellipse cx="100" cy="66" rx="18" ry="10" fill="#000" opacity=".2" filter="${b}"/>
+    <ellipse cx="154" cy="150" rx="44" ry="36" fill="#000" opacity=".24" filter="${b}"/>
+    <ellipse cx="76" cy="72" rx="22" ry="10" fill="#fff" opacity=".5" filter="${b}" transform="rotate(-12 76 72)"/>`;
+  if (mode === 'gem') return `
+    <!-- 宝石不压大暗部，只压两个角的暗，其余靠面片本身 -->
+    <ellipse cx="150" cy="150" rx="40" ry="34" fill="#000" opacity=".16" filter="${b}"/>
+    <ellipse cx="100" cy="162" rx="44" ry="8" fill="#000" opacity=".3" filter="${b}"/>`;
+  if (mode === 'dark') return `
+    <ellipse cx="100" cy="66" rx="18" ry="10" fill="#000" opacity=".4" filter="${b}"/>
+    <ellipse cx="152" cy="148" rx="44" ry="36" fill="#000" opacity=".42" filter="${b}"/>`;
+  /* 夜空：绝不能用白色高光（在深底上会变成两块灰斑），只压暗 + 一点冷光 */
+  if (mode === 'night') return `
+    <ellipse cx="100" cy="70" rx="32" ry="18" fill="#05040f" opacity=".45" filter="${b}"/>
+    <ellipse cx="152" cy="150" rx="42" ry="34" fill="#05040f" opacity=".5" filter="${b}"/>
+    <ellipse cx="74" cy="72" rx="26" ry="18" fill="#8fa0ff" opacity=".07" filter="${b}"/>`;
+  /* 月引：高光必须让开月牙（右中），否则白色高光会把缺口洗回白果 */
+  if (mode === 'lune') return `
+    <ellipse cx="96" cy="64" rx="20" ry="10" fill="#6b7f96" opacity=".16" filter="${b}"/>
+    <ellipse cx="152" cy="148" rx="42" ry="34" fill="#6b7f96" opacity=".18" filter="${b}"/>
+    <ellipse cx="60" cy="58" rx="15" ry="10" fill="#ffffff" opacity=".3" filter="${b}"/>`;
+  /* 默认：其他柔和材质 */
+  return `
+    <ellipse cx="100" cy="66" rx="18" ry="10" fill="#000" opacity=".15" filter="${b}"/>
+    <ellipse cx="150" cy="146" rx="48" ry="40" fill="#000" opacity=".15" filter="${b}"/>
+    <ellipse cx="50" cy="112" rx="13" ry="46" fill="#000" opacity=".08" filter="${b}"/>
+    <ellipse cx="76" cy="74" rx="28" ry="34" fill="url(#${id}-hl)"/>
+    <ellipse cx="66" cy="64" rx="7" ry="5" fill="#fff" opacity=".42" transform="rotate(-24 66 64)"/>`;
+}
+
+/* ---------- 果外装饰（只挂在该款需要时） ---------- */
+function outside(kind){
+  switch(kind){
+    case 'petal': return `
+      <g>
+        <g fill="#fffafc" stroke="#dfc3ec" stroke-width=".9">
+          <g transform="translate(64,58)"><circle cx="0" cy="-4.6" r="3"/><circle cx="4.4" cy="-1.5" r="3"/><circle cx="2.7" cy="3.8" r="3"/><circle cx="-2.7" cy="3.8" r="3"/><circle cx="-4.4" cy="-1.5" r="3"/></g>
+          <g transform="translate(82,44)"><circle cx="0" cy="-4.2" r="2.8"/><circle cx="4" cy="-1.3" r="2.8"/><circle cx="2.5" cy="3.5" r="2.8"/><circle cx="-2.5" cy="3.5" r="2.8"/><circle cx="-4" cy="-1.3" r="2.8"/></g>
+          <g transform="translate(118,44)"><circle cx="0" cy="-4.2" r="2.8"/><circle cx="4" cy="-1.3" r="2.8"/><circle cx="2.5" cy="3.5" r="2.8"/><circle cx="-2.5" cy="3.5" r="2.8"/><circle cx="-4" cy="-1.3" r="2.8"/></g>
+          <g transform="translate(136,58)"><circle cx="0" cy="-4.6" r="3"/><circle cx="4.4" cy="-1.5" r="3"/><circle cx="2.7" cy="3.8" r="3"/><circle cx="-2.7" cy="3.8" r="3"/><circle cx="-4.4" cy="-1.5" r="3"/></g>
+          <g transform="translate(48,80)"><circle cx="0" cy="-4" r="2.6"/><circle cx="3.8" cy="-1.2" r="2.6"/><circle cx="2.3" cy="3.3" r="2.6"/><circle cx="-2.3" cy="3.3" r="2.6"/><circle cx="-3.8" cy="-1.2" r="2.6"/></g>
+          <g transform="translate(152,80)"><circle cx="0" cy="-4" r="2.6"/><circle cx="3.8" cy="-1.2" r="2.6"/><circle cx="2.3" cy="3.3" r="2.6"/><circle cx="-2.3" cy="3.3" r="2.6"/><circle cx="-3.8" cy="-1.2" r="2.6"/></g>
+        </g>
+        <g fill="#e8c9f5">
+          <circle cx="64" cy="58" r="1.8"/><circle cx="82" cy="44" r="1.6"/>
+          <circle cx="118" cy="44" r="1.6"/><circle cx="136" cy="58" r="1.8"/>
+          <circle cx="48" cy="80" r="1.5"/><circle cx="152" cy="80" r="1.5"/>
+        </g>
+      </g>`;
+    case 'lava': return `
+      <g fill="#ffcf7a">
+        <circle cx="54" cy="76" r="1.8" opacity=".9"/><circle cx="150" cy="94" r="1.4" opacity=".8"/>
+        <circle cx="64" cy="152" r="1.5" opacity=".7"/><circle cx="140" cy="148" r="1.8" opacity=".85"/>
+        <circle cx="44" cy="116" r="1.2" opacity=".6"/><circle cx="104" cy="34" r="1.1" opacity=".55"/>
+      </g>`;
+    case 'fruit_pink': return `
+      <g fill="#f5b8cb" opacity=".85">
+        <ellipse cx="52" cy="58" rx="4.2" ry="2.8" transform="rotate(-30 52 58)"/>
+        <ellipse cx="152" cy="68" rx="3.6" ry="2.4" transform="rotate(25 152 68)"/>
+        <ellipse cx="148" cy="142" rx="4" ry="2.6" transform="rotate(-15 148 142)"/>
+        <ellipse cx="46" cy="126" rx="3.2" ry="2.2" transform="rotate(40 46 126)"/>
+        <ellipse cx="96" cy="30" rx="3" ry="2" transform="rotate(15 96 30)"/>
+      </g>`;
+    case 'frost': return `
+      <!-- 只在果顶与两肩挂一层极淡的雪雾，绝不做底部两坨灰块 -->
+      <g fill="#ffffff" opacity=".16" filter="url(#JB)">
+        <ellipse cx="100" cy="52" rx="40" ry="12"/>
+        <ellipse cx="62" cy="66" rx="16" ry="10"/>
+        <ellipse cx="140" cy="66" rx="16" ry="10"/>
+      </g>`;
+    case 'lune': return `
+      <!-- 月牙上端挂一小截枝和叶：不然整颗太像镰刀，不像果子 -->
+      <g transform="translate(140,44) scale(.72)">
+        <path d="M4 4 C12 0 20 -4 28 -6" stroke="#9aa8b8" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+        <path d="M28 -6 C21 -13 12 -11 9 -4 C16 0 24 -2 28 -6 Z" fill="#dfe9f3"/>
+        <path d="M28 -6 C21 -13 12 -11 9 -4" stroke="#8b9bad" stroke-width=".7" fill="none" opacity=".7"/>
+      </g>`;
+    case 'sprout': return `
+      <!-- 芽：两片叶子从果顶顶出来，果柄让位（画在果身上沿之外，别糊在皮上） -->
+      <g transform="translate(100,38) scale(1.25)">
+        <path d="M0 10 C0 0 -7 -10 -17 -16" stroke="#6b9a44" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <path d="M-17 -16 C-9 -24 3 -21 5 -13 C-3 -9 -12 -11 -17 -16 Z" fill="#8fc05c"/>
+        <path d="M0 10 C0 0 7 -8 17 -11" stroke="#6b9a44" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        <path d="M17 -11 C9 -19 0 -16 -2 -8 C5 -4 13 -6 17 -11 Z" fill="#a8d472"/>
+        <path d="M-10 -15 C-4 -17 0 -16 3 -13" stroke="#527a34" stroke-width=".8" fill="none" opacity=".5"/>
+      </g>`;
+    default: return '';
+  }
+}
+
+/* ---------- 梗与叶：统一用正常叶片（棱面款之前用折角叶，看着像碎玻璃） ---------- */
+function stem(id, o){
+  if (o.noStem) return '';   /* 春芽的梗换成一株芽，不再插果柄 */
+  const s1 = o.stem1 || '#6b4a2f', s2 = o.stem2 || '#3a2416';
+  const l1 = o.leaf1 || '#7bb356', l2 = o.leaf2 || '#3d6b26';
+  return `
+    <defs>
+      <linearGradient id="${id}-st" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="${s1}"/><stop offset="1" stop-color="${s2}"/>
+      </linearGradient>
+      <linearGradient id="${id}-lf" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="${l1}"/><stop offset="1" stop-color="${l2}"/>
+      </linearGradient>
+    </defs>
+    <path d="M100 60 C101 52 99 44 100 36" stroke="url(#${id}-st)"
+          stroke-width="5" fill="none" stroke-linecap="round"/>
+    <path d="${LEAF}" fill="url(#${id}-lf)"/>
+    <path d="M105 45 C115 40 129 36 142 33" stroke="${l2}" stroke-width=".9" fill="none" opacity=".5"/>`;
+}
+
+/* ============================================================
+   四、主生成函数
+   ============================================================ */
+function makeApple(o){
+  const id = 'ap' + o.key;
+  const shape = SHAPES[o.shape] || SHAPES.round;
+  const g = o.body;
+  const glow = o.glow || rgba(g[1], .3);
+
+  /* 材质内容 + 光照模式 */
+  let content = '', mode = 'soft', filterExtra = '';
+  switch (o.mat){
+    case 'gem':      content = matGem(o.gemKind); mode = 'gem'; break;
+    case 'ice':      content = matIce();          mode = 'gem'; break;
+    case 'dark':     content = matGem('obsidian'); mode = 'dark'; break;
+    case 'fruit':    content = matFruit(g[1], o.spots || '#3d0710'); mode = 'fruit'; break;
+    case 'jade':     content = matJade();          mode = 'jade'; break;
+    case 'metal':    content = matMetal();         mode = 'metal'; break;
+    case 'moon':     content = matMoon(id);       mode = 'soft'; break;
+    case 'pearl':    content = matPearl();         mode = 'soft'; break;
+    case 'aurora':   content = matAurora();        mode = 'soft'; break;
+    case 'lava':     content = matLava();          mode = 'soft'; break;
+    case 'frost':    content = matFrost();         mode = 'soft'; break;
+    case 'galaxy':   content = matGalaxy();        mode = 'soft'; break;
+    case 'petal':    content = matPetal();         mode = 'soft'; break;
+    case 'wing':     content = matWing();          mode = 'soft'; break;
+    case 'sun':      content = matSun(id);         mode = 'soft'; break;
+    case 'lune':     content = matLune();          mode = 'lune'; break;
+    case 'night':    content = matNight();         mode = 'night'; break;
+    case 'starlet':  content = matStarlet();       mode = 'soft'; break;
+    case 'ember':    content = matEmber();         mode = 'dark'; break;
+    case 'taper':    content = matTaper(id);       mode = 'soft'; break;
+    case 'soil':     content = matSoil();          mode = 'dark'; break;
+    case 'sprout':   content = matSprout();        mode = 'soft'; break;
+    default:         content = '';
+  }
+
+  /* 20261206i：贺卡画在白纸上时用 onPaper —— 不画外发光与地面投影，
+     那两团在黑底上是立体感，在白纸上就是两片灰雾。图鉴/字卡照旧不传这个开关。 */
+  const onPaper = !!o.onPaper;
+  /* 成对款里的「小颗」（星子/引火/春芽）：整体缩小，看着像配饰不是主果 */
+  const _sc = o.scale || 1;
+  const op = _sc === 1 ? '' : `<g transform="translate(${(100 * (1 - _sc)).toFixed(1)},${(104 * (1 - _sc)).toFixed(1)}) scale(${_sc})">`;
+  const cl = _sc === 1 ? '' : '</g>';
+
+  /* jade 材质用到全局滤镜 #JB / #JHL，这两个在页面顶部统一定义 */
+  const outline = o.edge
+    ? `<path d="${shape}" fill="none" stroke="${o.edge}" stroke-width="${o.edgeW || 1.6}" opacity="${o.edgeO || .55}"/>`
+    : '';
+
+  return `
+  <svg viewBox="24 20 156 156" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${o.name}">
+    ${op}
+    <defs>
+      <radialGradient id="${id}-g" cx="${o.lightAt || '34%'}" cy="26%" r="92%">
+        <stop offset="0" stop-color="${g[0]}"/>
+        <stop offset="48%" stop-color="${g[1]}"/>
+        <stop offset="100%" stop-color="${g[2]}"/>
+      </radialGradient>
+      <radialGradient id="${id}-hl" cx="50%" cy="50%" r="50%">
+        <stop offset="0" stop-color="#fff" stop-opacity=".5"/>
+        <stop offset="52%" stop-color="#fff" stop-opacity=".15"/>
+        <stop offset="100%" stop-color="#fff" stop-opacity="0"/>
+      </radialGradient>
+      <clipPath id="${id}-c"><path d="${shape}"/></clipPath>
+      <filter id="${id}-b" x="-45%" y="-45%" width="190%" height="190%">
+        <feGaussianBlur stdDeviation="5"/>
+      </filter>
+    </defs>
+    <!-- 地面投影 -->
+    ${onPaper ? '' : '<ellipse cx="100" cy="166" rx="44" ry="7" fill="#05030d" opacity=".6" filter="url(#' + id + '-b)"/>'}
+    <!-- 外发光 -->
+    ${onPaper ? '' : '<ellipse cx="100" cy="106" rx="70" ry="62" fill="' + glow + '" opacity=".24" filter="url(#' + id + '-b)"/>'}
+    <!-- 果身 -->
+    <path d="${shape}" fill="url(#${id}-g)" ${o.opacity ? `opacity="${o.opacity}"` : ''}/>
+    <!-- 材质 + 光照（裁剪在轮廓内） -->
+    <g clip-path="url(#${id}-c)">${content}${lighting(id, mode)}</g>
+    <!-- 轮廓描边：棱面款必须有，才有"硬边" -->
+    ${outline}
+    <!-- 梗与叶 -->
+    ${stem(id, o)}
+    <!-- 果外装饰 -->
+    ${outside(o.kind)}
+    ${cl}
+  </svg>`;
+}
+
+/* ============================================================
+   五、十六颗数据（含描述与台词）
+   ============================================================ */
+const APPLES = [
+  {
+    key:'a01', shape:'facet', mat:'gem', gemKind:'crystal', kind:'crystal',
+    name:'棱光水晶', en:'Crystal',
+    body:['#ffffff','#d6ebff','#9fc0dc'], glow:'rgba(140,205,255,.5)',
+    opacity:.9, edge:'#ffffff', edgeW:1.4, edgeO:.42,
+    stem1:'#cfe3f5', stem2:'#7fa3c2', leaf1:'#bfe6ff', leaf2:'#6fa8cf',
+    attr:['晶','多面','崩牙'],
+    desc:'切了三十六个面，光进去绕三圈才出来。别下嘴，会崩；要用刀背敲。'
+  },
+  {
+    key:'a02', shape:'facet', mat:'gem', gemKind:'amethyst', kind:'amethyst',
+    name:'紫晶之实', en:'Amethyst',
+    body:['#f2deff','#9b58d6','#341150'], glow:'rgba(160,90,230,.5)',
+    edge:'#e3c4ff', edgeW:1.5, edgeO:.5,
+    attr:['晶','贵','没人切开过'],
+    desc:'一身切面，一照紫得发黑。摸着嫌手热。都说里头也是紫的，还没人真切开。'
+  },
+  {
+    key:'a03', shape:'shard', mat:'ice', kind:'ice',
+    name:'冰魄', en:'Ice',
+    body:['#f4fdff','#a8dcf5','#5e94b8'], glow:'rgba(140,220,250,.48)',
+    edge:'#ffffff', edgeW:1.2, edgeO:.4,
+    stem1:'#dff4ff', stem2:'#8ec4dd', leaf1:'#c8ecff', leaf2:'#7aaec8',
+    attr:['冰','空','先化再啃'],
+    desc:'壳上结薄冰，敲着空响。放窗台一上午只化一个角，急着啃会磕到牙。'
+  },
+  {
+    key:'a04', shape:'facet', mat:'dark', kind:'obsidian',
+    name:'星髓黑曜', en:'Obsidian',
+    body:['#453a62','#181022','#04030a'], glow:'rgba(240,205,130,.3)',
+    edge:'#a894c6', edgeW:1.3, edgeO:.35,
+    stem1:'#3a3050', stem2:'#171120', leaf1:'#6a5c8a', leaf2:'#2c2340',
+    attr:['暗','藏星','关灯才数'],
+    desc:'白天就一块黑石头。关灯贴近才数得清，七八颗，最暗那颗得再看一会儿。'
+  },
+  {
+    key:'a05', shape:'round', mat:'fruit', kind:'red',
+    name:'深红富士', en:'Red',
+    body:['#f0625a','#a81d29','#4e0710'], glow:'rgba(230,70,70,.4)', spots:'#3d0710',
+    attr:['火','有斑','脆'],
+    desc:'皮上有斑，个头不圆，咬下去脆声传得远。放两天更甜，摊上最不起眼的就是它。'
+  },
+  {
+    key:'a06', shape:'round', mat:'jade', kind:'jade',
+    name:'青玉', en:'Jade',
+    body:['#dbe8c0','#8aa66e','#4b6440'], glow:'rgba(160,190,140,.34)',
+    edge:'#eaf8d4', edgeW:1.2, edgeO:.22,
+    stem1:'#6b5a35', stem2:'#3d3220', leaf1:'#8fc266', leaf2:'#4a7030',
+    attr:['木','慢热','只暖你的手'],
+    desc:'握着凉，握一会儿热的是你的手，它一直没变。切开有股土腥气，一会儿就散。'
+  },
+  {
+    key:'a07', shape:'round', mat:'metal', kind:'metal',
+    name:'金箔', en:'Gold',
+    body:['#fff6cf','#dfae3c','#7d560c'], glow:'rgba(255,205,110,.44)',
+    stem1:'#8a6a1e', stem2:'#4a3508', leaf1:'#d8c46a', leaf2:'#7a6420',
+    attr:['金','硬','留个牙印'],
+    desc:'外层是冷金，光在上面打滑。别摆着供，牙印留下了才算它的。'
+  },
+  {
+    key:'a08', shape:'round', mat:'fruit', kind:'fruit_pink',
+    name:'樱霞', en:'Pink',
+    body:['#fff6f8','#f5cfda','#d98ca4'], glow:'rgba(255,175,200,.4)', spots:'#d4738f',
+    attr:['花','薄','先甜后酸'],
+    desc:'皮薄，能看见里面排着籽。咬破先甜，酸在后槽牙那边冒出来。'
+  },
+  {
+    key:'a09', shape:'round', mat:'moon', kind:'moon',
+    name:'月华银', en:'Silver',
+    body:['#fbfdff','#d3ddea','#8b98b0'], glow:'rgba(195,215,250,.45)',
+    stem1:'#9aa8bd', stem2:'#5c687c', leaf1:'#cfe0ee', leaf2:'#8296a8',
+    attr:['月','隐','关灯才认'],
+    desc:'那道弯月白天看不见，得关灯。月亮不在的夜里，它跟普通白果没两样。'
+  },
+  {
+    key:'a10', shape:'round', mat:'pearl', kind:'pearl',
+    name:'深海珠光', en:'Ocean',
+    body:['#d2f4ff','#3f9fc2','#0d3a5c'], glow:'rgba(90,200,240,.46)',
+    stem1:'#7ab4c8', stem2:'#2f5a72', leaf1:'#9fe0e2', leaf2:'#3f7a86',
+    attr:['水','冷','剖面泛彩'],
+    desc:'转个角度换层色，青紫粉轮流。切开是凉的，剖面也泛彩，像油浮在水面。'
+  },
+  {
+    key:'a11', shape:'round', mat:'aurora', kind:'aurora',
+    name:'极光', en:'Aurora',
+    body:['#b8f7d2','#5cc4b0','#3f3a92'], glow:'rgba(120,240,200,.44)',
+    stem1:'#8ed9be', stem2:'#3f6a78', leaf1:'#b6f5cd', leaf2:'#4d8a86',
+    attr:['风','变','自己换色'],
+    desc:'皮下面有光在流，绿的一会儿变紫。搁桌上不管，它也自己换。'
+  },
+  {
+    key:'a12', shape:'round', mat:'lava', kind:'lava',
+    name:'熔岩晚霞', en:'Lava',
+    body:['#ffd585','#e8671f','#6f1206'], glow:'rgba(255,140,60,.5)',
+    stem1:'#6e3018', stem2:'#3a1508', leaf1:'#c87a3a', leaf2:'#6a3218',
+    attr:['火','烬','只烫手背'],
+    desc:'外皮是晚霞的橙，裂缝里还有火。手心按不烫，手背贴上去试试。'
+  },
+  {
+    key:'a13', shape:'round', mat:'frost', kind:'frost',
+    name:'霜糖雪', en:'Frost',
+    body:['#ffffff','#edf7ff','#b6d4e8'], glow:'rgba(205,240,255,.46)',
+    edge:'#ffffff', edgeW:1.4, edgeO:.5,
+    stem1:'#c9dce8', stem2:'#7d94a4', leaf1:'#e8f6ff', leaf2:'#a8c2d4',
+    attr:['雪','静','不化'],
+    desc:'糖霜封到顶，雪落上去不化。窗台放一夜，第二天还是新的。'
+  },
+  {
+    key:'a14', shape:'round', mat:'galaxy', kind:'galaxy',
+    name:'银河', en:'Galaxy',
+    body:['#6a4aa8','#2a1450','#08041c'], glow:'rgba(160,120,255,.46)',
+    stem1:'#5a4a78', stem2:'#231a38', leaf1:'#8a7ac8', leaf2:'#3a2c60',
+    attr:['星','慢','切开转更慢'],
+    desc:'一颗就是一整夜的天，星云在皮下面转。切开以后转得更慢，能看半宿。'
+  },
+  {
+    key:'a15', shape:'round', mat:'petal', kind:'petal',
+    name:'花冠', en:'Flower',
+    body:['#fffaf3','#f2e2f6','#cfb6e0'], glow:'rgba(240,215,255,.4)',
+    stem1:'#a8c47a', stem2:'#5c7838', leaf1:'#cfe6a0', leaf2:'#7a9c52',
+    attr:['花','娇','夸一句多开半天'],
+    desc:'顶上一圈小花，不戴不出门。夸一句，多开半天；不夸，当天就谢。'
+  },
+  {
+    key:'a16', shape:'round', mat:'wing', kind:'wing',
+    name:'蝶翼', en:'Butterfly',
+    body:['#e6fbf6','#9fd6d2','#5b9cb4'], glow:'rgba(150,220,215,.42)',
+    stem1:'#8ab0c0', stem2:'#43606e', leaf1:'#b8ece0', leaf2:'#5f9a94',
+    attr:['翅','轻','先试风'],
+    desc:'像一对合着的翅，光一扫泛紫金。搁在手心，翅先试一下风才张开。'
+  },
+  /* ===== 四对成双：每一对单独放着都不完整 ===== */
+  {
+    key:'a17', shape:'round', mat:'sun', kind:'sun',
+    name:'日冕', en:'Corona',
+    body:['#fff3cf','#ffb14a','#a8431c'], glow:'rgba(255,170,60,.55)',
+    edge:'#ffe2a8', edgeW:1.2, edgeO:.35,
+    stem1:'#8a5a2a', stem2:'#4a2a10', leaf1:'#d8b26a', leaf2:'#8a6420',
+    attr:['日','内烧','要月引'],
+    desc:'果心烧着一轮太阳，光从皮里透出来。离了月引就暗，摆一起才肯亮。'
+  },
+  {
+    key:'a18', shape:'lune', mat:'lune', kind:'lune', noStem:true,
+    name:'月引', en:'Lune',
+    /* 20261206i：旧的高光段 #f6fbff→#dbe7f5 在白纸上等于隐形，整体压深一档，
+       轮廓线也从纯白换成冷灰（白线压白纸什么也看不见）。 */
+    body:['#fcfeff','#d5e4f3','#8b9cb0'], glow:'rgba(190,215,245,.40)',
+    edge:'#7d91a9', edgeW:1.3, edgeO:.5,
+    stem1:'#9aa8bd', stem2:'#5c687c', leaf1:'#cfe0ee', leaf2:'#8296a8',
+    attr:['月','薄','弧度对得上'],
+    desc:'整颗就是一弯月，薄的那头透光。跟日冕摆一起，弧度正好把它圈住。'
+  },
+  {
+    key:'a19', shape:'round', mat:'night', kind:'night',
+    name:'夜空', en:'Night',
+    body:['#3b3a86','#141235','#05040f'], glow:'rgba(110,140,255,.46)',
+    edge:'#8f9ad8', edgeW:1.1, edgeO:.3,
+    stem1:'#4a4a78', stem2:'#1a1830', leaf1:'#7a8ac0', leaf2:'#333a60',
+    attr:['夜','满星','少一颗'],
+    desc:'皮下面全是星，越往里越密。少一颗就不完整，那颗在星子那儿。'
+  },
+  {
+    key:'a20', shape:'round', mat:'starlet', kind:'starlet', scale:.62,
+    name:'星子', en:'Starlet',
+    body:['#eaf7ff','#bfe4ff','#7fb4d8'], glow:'rgba(190,230,255,.6)',
+    edge:'#ffffff', edgeW:1.1, edgeO:.4,
+    stem1:'#b8d0e0', stem2:'#6f8ea2', leaf1:'#d8f0ff', leaf2:'#8fbccc',
+    attr:['星','会走','要夜空'],
+    desc:'小颗，里面只有一颗星，会慢慢挪。搁进夜空就不动了，单独放着一直走。'
+  },
+  {
+    key:'a21', shape:'round', mat:'ember', kind:'ember',
+    name:'余烬', en:'Ember',
+    body:['#6b5348','#2c1e18','#0b0706'], glow:'rgba(255,120,40,.4)',
+    edge:'#a88a72', edgeW:1.1, edgeO:.25,
+    stem1:'#3a2a20', stem2:'#150e0a', leaf1:'#7a5230', leaf2:'#3a2618',
+    attr:['火','埋灰','自己点不着'],
+    desc:'黑皮裂开，缝里还有火。自己点不着，得等引火凑过来。'
+  },
+  {
+    key:'a22', shape:'round', mat:'taper', kind:'taper', scale:.6,
+    name:'引火', en:'Tinder',
+    body:['#fff6d8','#ffd98a','#c07a28'], glow:'rgba(255,215,130,.5)',
+    stem1:'#a8803a', stem2:'#5a3f10', leaf1:'#e8d49a', leaf2:'#8a6a28',
+    attr:['火','小','一碰就跳'],
+    desc:'一小颗，心里揣着一点火苗。凑近余烬，火苗自己就跳过去。'
+  },
+  {
+    key:'a23', shape:'round', mat:'soil', kind:'soil',
+    name:'冻土', en:'Frozen Soil',
+    body:['#b9a48c','#7c6a58','#3a2e26'], glow:'rgba(200,190,175,.3)',
+    edge:'#e4e0d6', edgeW:1.1, edgeO:.28,
+    stem1:'#5a4636', stem2:'#241a12', leaf1:'#8a7a50', leaf2:'#4a3f28',
+    attr:['土','硬','底下是暖的'],
+    desc:'灰的，硬，敲着闷。底下比上面暖，春天在里头等着。'
+  },
+  {
+    key:'a24', shape:'round', mat:'sprout', kind:'sprout', scale:.68, noStem:true,
+    name:'春芽', en:'Sprout',
+    body:['#f0fbe4','#b6df8c','#5f8f3a'], glow:'rgba(190,240,150,.42)',
+    edge:'#d8f0c4', edgeW:1.1, edgeO:.3,
+    leaf1:'#c2e39a', leaf2:'#5f8a38',
+    attr:['芽','嫩','离土就蔫'],
+    desc:'顶破皮长出两片芽，皮还是那层皮。离了冻土，芽当天就蔫。'
+  }
+];
+
+  /* 成对款互指（设计稿第六节）：日·月 / 星·夜 / 火·种 / 冬·春。
+     ⚠️ 这里只做「知道自己跟谁成对」的标记，不代表送的时候一定一起送 ——
+        是否成对赠送由 APPLE_PAIR_BUNDLE 单独控制，别把两件事混在一起。 */
+  const _PAIRS = { a17:'a18', a18:'a17', a19:'a20', a20:'a19', a21:'a22', a22:'a21', a23:'a24', a24:'a23' };
+  APPLES.forEach(function(a){ if (_PAIRS[a.key]) a.pair = _PAIRS[a.key]; });
+
+  return { APPLES: APPLES, makeApple: makeApple };
+})();
+
+
+/* ============================================================
+   元旦苹果礼 · 接入逻辑（20261206）
+   ------------------------------------------------------------
+   需求（玩家口述）：
+     · 平安夜玩家烤过苹果派送给某角色 → 元旦当天，该角色必定送玩家一颗苹果；
+     · 选哪颗：AI 模式由 AI 自己从 24 颗里挑最像自己的，字卡模式随机（偏向人设）；
+     · 寄语：AI 模式 AI 写，字卡模式自己抽（多字卡组合）；
+     · AI 必须真的看见苹果派和里面的寄语；字卡模式角色也要按派的状态回应。
+   设计约束：
+     · 不新增定时器：搭在 __proactiveScan 的每拍检查上（判定只在 1 月 1 日成立，其它日子
+       一次 Date 判断就返回，不吃性能）；
+     · 一年一次：kv 里按 charId + 年份落一个标记，落标记成功才算送过；
+     · 只认「平安夜送过派」的角色：看记忆宫殿里有没有 pal_pie_ 开头的记忆（L2 写的）；
+     · 成对款一起送（20261206 玩家拍板：「成对儿的就一起送吧」）。
+   ============================================================ */
+
+/* 成对款是否连另一颗一起送。
+   true（玩家定案 20261206）= 挑中成对款时，把配对的另一颗一起送：
+     卡片里两颗并排画出来（主果大、配果小），名字写成「日冕 · 月引」，
+     记忆宫殿与 AI 上下文都按「一起送了两颗」记，别让角色以后只记得一颗。
+   false = 只送挑中的那一颗（旧行为，留作回退开关） */
+const APPLE_PAIR_BUNDLE = true;
+
+/* 元旦苹果的宽限天数：0 = 只在 1 月 1 日当天送，错过不补（玩家口径）。
+   玩家若说「那天没开、后来也该收到」，把它改成 1~3 就行，别的不用动。 */
+const APPLE_GIFT_GRACE_DAYS = 0;
+
+/* 已在内存里确认「今年送过」的标记，避免每次心跳都读一次 kv */
+const _appleGiftMarked = Object.create(null);
+let _appleGiftSweepBusy = false;
+
+function _appleByKey(key) {
+  try {
+    return BM_APPLES.APPLES.find(function (a) { return a.key === key; }) || null;
+  } catch (e) { return null; }
+}
+
+/* ---------- 一、选款 ---------- */
+
+/* 字卡模式用：把角色的文字痕迹和人设摊平，用于「偏向与角色相近」的加权 */
+function _applePersonaHay(c) {
+  try {
+    return [c.name, c.bio, c.sign, c.relation, c.persona, c.nickname,
+      (Array.isArray(c.tags) ? c.tags.join(' ') : ''),
+      (Array.isArray(c.traits) ? c.traits.join(' ') : '')]
+      .filter(function (x) { return typeof x === 'string' && x.trim(); })
+      .join(' ');
+  } catch (e) { return ''; }
+}
+
+/* 字卡模式选款：属性标签命中越多，权重越高（1 + 3×命中数）；全不命中 = 纯随机 */
+function _applePickByWeight(c) {
+  const arr = (BM_APPLES && BM_APPLES.APPLES) || [];
+  if (!arr.length) return null;
+  const hay = _applePersonaHay(c);
+  const ws = arr.map(function (a) {
+    let hit = 0;
+    (a.attr || []).forEach(function (t) { if (t && hay && hay.indexOf(t) >= 0) hit++; });
+    return 1 + hit * 3;
+  });
+  let total = ws.reduce(function (s, w) { return s + w; }, 0);
+  let r = Math.random() * total;
+  for (let i = 0; i < arr.length; i++) {
+    r -= ws[i];
+    if (r <= 0) return arr[i];
+  }
+  return arr[arr.length - 1];
+}
+
+/* AI 模式选款：把 24 颗的「名字 + 属性 + 外形质感」列给 AI，让它挑最像自己的那颗，
+   并在同一次调用里写一句赠言。失败（未配 API / 解析不出 key）返回 null，由调用方降级。 */
+async function _applePickByAI(c) {
+  try {
+    const cfg = await loadAIConfig();
+    if (!(cfg.chatApi && cfg.chatApi.url && String(cfg.chatApi.url).trim())) return null;
+    const arr = (BM_APPLES && BM_APPLES.APPLES) || [];
+    if (!arr.length) return null;
+    const list = arr.map(function (a) {
+      const pair = a.pair ? ('｜与「' + ((_appleByKey(a.pair) || {}).name || a.pair) + '」成对，单独放着不完整') : '';
+      return a.key + ' ' + a.name + '｜属性：' + (a.attr || []).join('、') + '｜' + a.desc + pair;
+    }).join('\n');
+    const who = '你在扮演「' + (c.name || 'TA') + '」。'
+      + (c.bio ? ('人设：' + c.bio + '。') : '')
+      + (c.relation && c.relation !== '无' ? ('你和玩家的关系：' + c.relation + '。') : '')
+      + (c.sign ? ('个性签名：' + c.sign + '。') : '');
+    const sys = who + '\n今天是元旦。你要从下面这些苹果里挑一颗送给玩家——挑「最像你」的那一颗：属性、气质、脾性都要对得上，别挑最贵最亮的，挑最像你的。'
+      + '\n标着「与「X」成对」的款是一大一小成套的：你只管选它本身，配对的另一颗会自动跟着一起送出去，不用在 JSON 里写第二颗。'
+      + '\n然后写一句不超过 30 字的赠言，用你自己的口吻，像平时说话那样，不要解释，不要堆比喻，不要说「这是给你的礼物」这种客套话。'
+      + '\n\n候选：\n' + list
+      + '\n\n只输出一行 JSON，不要任何其它文字：{"key":"a07","note":"赠言"}';
+    const r = await callAI(cfg.chatApi.url, cfg.chatApi.key, cfg.chatApi.model, [
+      { role: 'system', content: sys },
+      { role: 'user', content: '选吧。' },
+    ], { temperature: 0.9, maxTokens: 160, timeout: 18000 });
+    if (!r || !r.ok || !r.text) return null;
+    let key = '', note = '';
+    try {
+      const m = r.text.match(/\{[\s\S]*\}/);
+      if (m) {
+        const o = JSON.parse(m[0]);
+        key = String((o && o.key) || '').trim();
+        note = String((o && o.note) || '').trim();
+      }
+    } catch (e) { /* 模型爱在 JSON 外面加话，退回正则捞 */ }
+    if (!key) {
+      const km = r.text.match(/\b(a[0-2]\d)\b/);
+      if (km) key = km[1];
+    }
+    const apple = _appleByKey(key);
+    if (!apple) return null;
+    return { apple: apple, note: note.replace(/^["「]|["」]$/g, '').slice(0, 40) };
+  } catch (e) { return null; }
+}
+
+/* ---------- 二、字卡模式寄语（多字卡组合，与苹果派回话同一套） ---------- */
+
+/* 抽 2~3 条不重复字卡，用「，」连接。抽不到返回空串（调用方决定留白还是兜底）。 */
+async function _multiCardLine(c) {
+  try {
+    if (typeof drawReply !== 'function' || typeof cards === 'undefined' || !cards) return '';
+    const ban = (c && typeof getCharBanWords === 'function') ? getCharBanWords(c) : [];
+    const rel = c ? (c.relation || null) : null;
+    const bannedGrp = c ? (c.bannedGroups || []) : [];
+    const want = 2 + Math.floor(Math.random() * 2);   // 2~3 条，与多字卡组合一致
+    const used = new Set();
+    const picked = [];
+    for (let i = 0; i < want; i++) {
+      let t = '';
+      let guard = 0;
+      while (guard < 12) {
+        t = String(drawReply(cards, ban, rel, bannedGrp) || '').trim();
+        if (t && !used.has(t) && !/^……（我一时不知道说什么）$/.test(t) &&
+            !(typeof _svNoteBadCard === 'function' && _svNoteBadCard(t))) break;
+        t = '';
+        guard++;
+      }
+      if (!t) continue;
+      used.add(t);
+      picked.push(t);
+    }
+    return picked.join('，');
+  } catch (e) { return ''; }
+}
+
+/* ---------- 三、苹果派的火候 → 一句状态描述（记忆 / AI 回话共用） ---------- */
+
+function _pieStateText(pie) {
+  pie = pie || {};
+  const bits = [];
+  if (pie.perfect) bits.push('烤得正好，皮是金黄的，边上一圈没糊');
+  else if (pie.cook === 'caramel') bits.push('焦糖色，闻着很香');
+  else if (pie.cook === 'raw') bits.push('火候不够，皮还是软的');
+  else if (pie.cook === 'burnt') bits.push('边上糊了一点，发苦');
+  else if (pie.cook === 'carbon') bits.push('烤糊了，基本不能吃');
+  if ((pie.badRatio || 0) > 0.34) bits.push('里面坏果没挑干净');
+  else if ((pie.badRatio || 0) > 0) bits.push('混了一颗坏果');
+  if ((pie.dirty || 0) >= 3) bits.push('苹果没洗净，缝里还有沙');
+  else if ((pie.dirty || 0) === 2) bits.push('苹果洗得急，皮烤得干，一切掉渣');
+  if ((pie.sugar || 0) > 0.80) bits.push('糖太多，切开能拉丝');
+  else if ((pie.sugar || 0) > 0.66) bits.push('糖放得多，偏甜');
+  else if ((pie.sugar || 0) > 0 && (pie.sugar || 0) < 0.40) bits.push('糖放得少，偏淡');
+  if ((pie.slices || 0) > 13) bits.push('馅塞得太满，一切都往外流');
+  else if ((pie.slices || 0) > 0 && (pie.slices || 0) < 5) bits.push('苹果放得少，皮比馅多');
+  if (pie.slices) bits.push('切了 ' + pie.slices + ' 片');
+  return bits.length ? bits.join('；') : '刚出炉的苹果派';
+}
+
+/* ---------- 四、苹果派进记忆宫殿（幂等：一张卡只记一条） ---------- */
+
+/* 记忆条目 id 用 pal_pie_ + 消息 id：
+   · 同一个派重复送（或界面重放）不会写第二条；
+   · 元旦送礼时靠这个前缀判断「这位角色平安夜收过派」。 */
+async function _pieMemo(charId, pieMsg) {
+  try {
+    if (!charId || !pieMsg) return;
+    const c = (pieMsg.content && typeof pieMsg.content === 'object') ? pieMsg.content : {};
+    const note = String(c.note || '').trim();
+    const d = new Date(pieMsg.time || Date.now());
+    const day = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    const text = day + ' 玩家亲手烤了一个苹果派送给我'
+      + (note ? '，玩家写给我的话是「' + note + '」' : '，玩家没有写寄语')
+      + '。这一炉：' + _pieStateText(pieMsg.content || {}) + '。我收下了。';
+    if (typeof palEnsureFolders === 'function') await palEnsureFolders();
+    await idbPut('palace', {
+      id: 'pal_pie_' + pieMsg.id,
+      kind: 'manual',
+      folderId: 'pf_char_' + charId, subFolderId: '',
+      charId: charId, groupId: '',
+      messages: [], baseMsgId: '',
+      title: '玩家送我的苹果派',
+      summary: '', summaryByAI: false,
+      text: text,
+      img: (typeof c.img === 'string' && /^data:image\//.test(c.img)) ? c.img : null,
+      dateLabel: (typeof palDateLabel === 'function') ? palDateLabel(pieMsg.time || Date.now()) : '',
+      time: pieMsg.time || Date.now(), createdAt: Date.now(),
+      allowAI: null, auto: true,
+    });
+  } catch (e) {}
+}
+
+/* ---------- 五、元旦当天送苹果 ---------- */
+
+async function _sendAppleGift(c, apple, note, year, pairApple, by) {
+  if (!c || !apple) return false;
+  const m = {
+    id: (typeof uid === 'function') ? uid('msg') : ('msg' + Date.now()),
+    charId: c.id, from: 'them', type: 'appleGift',
+    content: {
+      key: apple.key, name: apple.name, note: String(note || '').slice(0, 60),
+      pair: apple.pair || '', pairName: (pairApple && pairApple.name) || '',
+      year: year, at: Date.now(), by: by || 'card',
+    },
+    time: Date.now(), read: false,
+  };
+  await idbPut('messages', m);
+  /* 记忆宫殿：让「元旦我送过一颗什么苹果」成为角色的长期记忆，
+     之后聊天里 AI 才可能自己想起来（上下文另有 appleGift 分支兜底）。 */
+  try {
+    if (typeof palEnsureFolders === 'function') await palEnsureFolders();
+    await idbPut('palace', {
+      id: 'pal_apple_' + c.id + '_' + year,
+      kind: 'manual',
+      folderId: 'pf_char_' + c.id, subFolderId: '',
+      charId: c.id, groupId: '',
+      messages: [], baseMsgId: '',
+      title: '元旦送了一颗' + apple.name + (pairApple ? '（配着' + pairApple.name + '）' : ''),
+      summary: '', summaryByAI: false,
+      text: year + '-01-01 元旦，我把一颗「' + apple.name + '」送给玩家'
+        + (pairApple ? '，配着一颗「' + pairApple.name + '」一起送（这两颗本来是一体的，拆开就不完整）' : '')
+        + (note ? '，我写的话是：「' + note + '」' : '') + '。这颗的脾性：' + String(apple.desc || '').replace(/。$/, '')
+        + (pairApple ? '。配对那颗的脾性：' + String(pairApple.desc || '').replace(/。$/, '') : ''),
+      /* 20261206h：把「哪颗苹果 / 配的哪颗 / 写了什么」一起存进来 ——
+         记忆宫殿点开这条时，用同一张卡完整重画，而不是只显示一段文字。 */
+      appleGift: {
+        key: apple.key, name: apple.name, note: String(note || '').slice(0, 60),
+        pair: apple.pair || '', pairName: (pairApple && pairApple.name) || '',
+        year: year, at: Date.now(), by: by || 'card',
+      },
+      img: null,
+      dateLabel: (typeof palDateLabel === 'function') ? palDateLabel(Date.now()) : '',
+      time: Date.now(), createdAt: Date.now(),
+      allowAI: null, auto: true,
+    });
+  } catch (e) {}
+  try {
+    if (typeof currentCharId !== 'undefined' && currentCharId === c.id && document.body.dataset.view === 'chat') {
+      appendMessage(m);
+      setSetting('lastRead_' + c.id, Date.now());
+    } else {
+      renderChatList();
+      if (typeof shouldDingFor === 'function' && shouldDingFor(c)) playDing();
+      notifyIncoming(c, pairApple ? ('一颗' + apple.name + '和' + pairApple.name) : ('一颗' + apple.name),
+        (c.name || 'TA') + (pairApple ? ' 送你两颗元旦苹果' : ' 送你一颗元旦苹果'));
+    }
+  } catch (e) {}
+  /* 20261206h：送达就弹到画面中间 —— 不看玩家此刻在哪一页（设置/宫殿/朋友圈都盖上去）；
+     玩家点了「收下」再把这条标成已读，会话列表的红点不会留着。 */
+  try {
+    if (typeof _agPresent === 'function') {
+      m.read = true;
+      _agPresent(m.content, {
+        charId: c.id,
+        onClose: function () {
+          try { idbPut('messages', m); } catch (e) {}
+          try { setSetting('lastRead_' + c.id, Date.now()); } catch (e) {}
+          try { if (document.body.dataset.view === 'chatlist') renderChatList(); } catch (e) {}
+        },
+      });
+    }
+  } catch (e) {}
+  return true;
+}
+
+async function _appleGiftForChar(c, year) {
+  let apple = null, note = '', by = 'card';
+  if (await isCharAIMode(c.id)) {
+    const p = await _withStepTimeout(_applePickByAI(c), 18000, 'apple_pick_ai');
+    if (p && p.apple) { apple = p.apple; note = p.note || ''; by = 'ai'; }
+  }
+  if (!apple) apple = _applePickByWeight(c);
+  if (!apple) return false;
+  if (!note && by !== 'ai') {
+    note = await _withStepTimeout(_multiCardLine(c), 6000, 'apple_note_card');
+  }
+  /* 成对款：默认只送一颗；开关打开时把配对的另一颗一起放进同一张卡的「文案」里，
+     但卡片本身仍是一张（避免一次刷两张同样的卡）。 */
+  let pairApple = null;
+  if (APPLE_PAIR_BUNDLE && apple.pair) pairApple = _appleByKey(apple.pair);
+  const ok = await _sendAppleGift(c, apple, note, year, pairApple, by);
+  if (!ok) return false;
+  try { await setSetting('appleGift_' + c.id + '_' + year, Date.now()); } catch (e) {}
+  _appleGiftMarked['appleGift_' + c.id + '_' + year] = 1;
+  try {
+    if (typeof bmDiag === 'function') bmDiag('apple_gift_sent', { charId: c.id, key: apple.key, by: by, year: year });
+  } catch (e) {}
+  return true;
+}
+
+/* 每一拍扫一次：非 1 月 1 日直接返回（一次 Date 判断）；
+   1 月 1 日则按角色检查「今年送过没」「平安夜收过派没」，满足就送。
+   单轮预算 45 秒：多位 AI 角色在今年都要选款时，不在一次心跳里全跑完，
+   剩下的下一拍继续（没落标记的角色会被再次检查，天然幂等）。 */
+async function _appleGiftSweep() {
+  if (_appleGiftSweepBusy) return;
+  const now = new Date();
+  /* 只在元旦当天触发（玩家口径「元旦当天」）。
+     宽限天数默认 0 = 过期不补；要补就把这个数改成 1~3（按天算）。 */
+  const _jan1 = new Date(now.getFullYear(), 0, 1).getTime();
+  const _today0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const _dd = Math.round((_today0 - _jan1) / 86400000);
+  if (_dd < 0 || _dd > APPLE_GIFT_GRACE_DAYS) return;
+  if (!characters || !characters.length) return;
+  _appleGiftSweepBusy = true;
+  try {
+    const year = now.getFullYear();
+    let palAll = null;
+    const t0 = Date.now();
+    for (const c of characters) {
+      if (Date.now() - t0 > 45000) break;
+      try {
+        const mk = 'appleGift_' + c.id + '_' + year;
+        if (_appleGiftMarked[mk]) continue;
+        const done = await getSetting(mk, 0);
+        if (done) { _appleGiftMarked[mk] = 1; continue; }
+        /* 「收到过派」的判定：先看 kv 标记（送派时写的，删记忆也还在）；
+           没有标记才去翻记忆宫殿里的 pal_pie_ 条目（兜住旧数据 / 手工补记），
+           记忆宫殿只在真的需要时才读一次，不参与每拍。 */
+        const hasPieMark = await getSetting('hasPie_' + c.id, 0);
+        let gotPie = !!hasPieMark;
+        if (!gotPie) {
+          if (palAll === null) {
+            try { palAll = await idbGetAll('palace'); } catch (e) { palAll = []; }
+          }
+          gotPie = (palAll || []).some(function (e) {
+            return e && e.charId === c.id && typeof e.id === 'string' && e.id.indexOf('pal_pie_') === 0;
+          });
+        }
+        if (!gotPie) continue;
+        await _appleGiftForChar(c, year);
+      } catch (e) {
+        try { if (typeof bmDiag === 'function') bmDiag('apple_gift_error', { charId: c.id, err: String(e && e.message || e) }); } catch (e2) {}
+      }
+    }
+  } finally {
+    _appleGiftSweepBusy = false;
+  }
+}
+
+

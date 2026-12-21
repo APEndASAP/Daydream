@@ -1,0 +1,4336 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="color-scheme" content="dark light">
+<title>关系星图</title>
+<style>
+/* ============================================================
+   关系星图 · 独立页面（20261215 第三轮：世界树 / 角色小卡编辑）
+   ------------------------------------------------------------
+   两种视图，两套"纸"，全站不使用渐变：
+   · 星图：纯夜色底 + 稀疏程序化星点（统一象牙白，不用彩色），
+           角色星大小/明暗按「与玩家的聊天消息量」分配，可逐颗微调权重；
+           世界比屏幕大一圈：单指拖动、双指捏合/滚轮缩放（0.62×~3.6×）。
+           点星 → 星旁浮出**小卡片**（不挡星图）：看/改关系、选世界观/阵营、写描述。
+           第二行：搜索（角色/世界观/阵营/世界书关键词）· 归类 · 批量 · 标签。
+           第三行：世界树导航（世界 → 阵营 · 「世界关系」切换世界观之间的图）。
+   · 导图：羊皮纸天文手稿 —— 浅米色纸质纹理（network/paper.jpg，AI 生成）。
+   世界树数据模型（localStorage）：
+     tree = { worlds: [ { id, name, desc, camps: [ { id, name, desc } ] } ] }
+     meta[charId] = { wid, cid, desc }   （世界观 / 阵营 / 角色描述）
+   图标全部 inline SVG（无 emoji、无字体图标）。
+   ============================================================ */
+/* 20261219b 星图 / 导图统一字体：抖音美好体（字节跳动 × 方正，SIL OFL 1.1 免费可商用，授权见 fonts/DouyinSans-OFL.txt）
+   方正饱满、横笔露锋斜切，设计感强又清晰好读；字体文件随包放本地 fonts/，离线 / APK 都能用 */
+@font-face {
+  font-family: 'Douyin Sans';
+  src: url('../fonts/DouyinSansBold.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+* { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; overflow: hidden;
+  background: #04040a;
+  color: var(--fg);
+  /* 星图 / 导图字体：抖音美好体优先（方形饱满、几何设计感），设备无网络字体时退回系统黑体 */
+  --font-main: "Douyin Sans", "抖音美好体", "DouyinSans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-main);
+  user-select: none; -webkit-user-select: none;
+  --fg: #ece5d3;
+  --muted: rgba(236, 229, 211, .52);
+  --line: rgba(236, 229, 211, .26);
+  --card: rgba(255, 255, 255, .05);
+  --hair: rgba(236, 229, 211, .16);
+}
+/* 导图：换成一页羊皮纸手稿 */
+body[data-view="map"] {
+  background: #f3ead9;
+  --fg: #33271b;
+  --muted: rgba(51, 39, 27, .78);
+  --line: rgba(59, 47, 33, .30);
+  --card: rgba(255, 252, 242, .52);
+  --hair: rgba(59, 47, 33, .18);
+  font-family: var(--font-main);
+}
+/* 纸纹层：只在导图视图显形（单张铺满，不重复，无接缝） */
+#paper {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none;
+  background: #f3ead9 url("paper.jpg") center / cover no-repeat;
+  opacity: 0; transition: opacity .22s ease;
+}
+body[data-view="map"] #paper { opacity: 1; }
+
+/* 宇宙深空背景：纯代码 canvas 绘制的旋涡星系带（不依赖图片/联网，离线与 APK 内都可用）。
+   仅星图视图显形（导图仍是羊皮纸）；最底层只当氛围，压暗+暗角让上层角色星与名字保持清晰。 */
+#space {
+  position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
+  background: #03040a; opacity: 0; transition: opacity .28s ease;
+}
+body[data-view="star"] #space { opacity: 1; }
+#space canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#space::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(120% 88% at 50% 42%, rgba(4, 4, 10, 0) 0%, rgba(4, 4, 10, .08) 55%, rgba(4, 4, 10, .58) 100%),
+    linear-gradient(180deg, rgba(4, 4, 10, .44) 0%, rgba(4, 4, 10, 0) 22%, rgba(4, 4, 10, 0) 76%, rgba(4, 4, 10, .46) 100%);
+}
+
+/* ---------- 顶栏（纯色，不用渐变） ---------- */
+#top {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 20;
+  padding: calc(env(safe-area-inset-top, 0px) + 11px) 14px 7px;
+  display: flex; align-items: center; gap: 8px;
+}
+body[data-view="star"] #top { background: rgba(4, 4, 10, .90); }
+body[data-view="map"] #top { background: rgba(243, 234, 217, .90); }
+#top h1 {
+  margin: 0; flex: 1; min-width: 0;
+  font-size: 15px; font-weight: 600; letter-spacing: .10em;
+}
+body[data-view="map"] #top h1 { font-weight: 500; letter-spacing: .16em; }
+#top h1 small {
+  display: block; margin-top: 3px; font-family: inherit;
+  font-size: 10px; font-weight: 400; letter-spacing: .04em; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.seg { display: flex; gap: 1px; padding: 2px; border: 1px solid var(--hair); border-radius: 9px; flex: 0 0 auto; }
+.seg button {
+  display: flex; align-items: center; gap: 4px;
+  border: 0; background: transparent; color: var(--muted);
+  font-family: inherit; font-size: 11.5px; padding: 5px 8px; border-radius: 7px;
+  white-space: nowrap;
+}
+.seg button.on { background: var(--card); color: var(--fg); }
+.seg svg { display: block; }
+.ico-btn {
+  width: 32px; height: 32px; border-radius: 8px; flex: 0 0 auto; padding: 0;
+  border: 1px solid var(--hair); background: transparent; color: var(--fg);
+  display: flex; align-items: center; justify-content: center;
+}
+.ico-btn:active { background: var(--card); }
+/* 悬浮窗开关：关掉时加一道斜杠并压暗 */
+#btn-pop .pop-off { display: none; }
+#btn-pop.off { opacity: .5; }
+#btn-pop.off .pop-off { display: block; }
+
+/* 第二行：搜索 + 归类 / 批量 / 标签（只在星图视图出现） */
+#bar2 {
+  position: fixed; top: calc(env(safe-area-inset-top, 0px) + 54px); left: 0; right: 0; z-index: 20;
+  padding: 2px 14px 8px; display: flex; align-items: center; gap: 6px;
+  background: rgba(4, 4, 10, .90);
+}
+body[data-view="map"] #bar2 { display: none; }
+/* 导图视图保留世界树导航（换羊皮纸配色）：可按世界观 / 阵营筛这一组角色 */
+body[data-view="map"] #wbar {
+  display: flex; top: calc(env(safe-area-inset-top, 0px) + 54px);
+  background: rgba(243, 234, 217, .92);
+}
+body[data-view="map"] .wchip { color: rgba(59, 47, 33, .84); border-color: rgba(59, 47, 33, .30); }
+body[data-view="map"] .wchip.on { background: rgba(255, 252, 242, .86); color: #2f2419; border-color: rgba(59, 47, 33, .52); }
+body[data-view="map"] .wchip.ww { color: #2f2419; }
+body[data-view="map"] .wchip.wc { color: rgba(59, 47, 33, .74); }
+body[data-view="map"] .wchip.wmode { color: #2f2419; }
+body[data-view="map"] .wchip.wmode.on { background: #3b2f21; color: #f3ead9; border-color: transparent; }
+body[data-view="map"] .wsep { background: rgba(59, 47, 33, .24); }
+/* 导图亮色纸面上的提示条：深墨字 + 加深 + 稍大字号，不许发灰看不清 */
+body[data-view="map"] .whint {
+  color: #463625; font-size: 11px; font-weight: 500; letter-spacing: .01em;
+  padding: 1px 8px; border-radius: 999px; background: rgba(255, 252, 242, .62);
+}
+.sbox {
+  flex: 1 1 auto; min-width: 0; height: 34px; padding: 0 8px;
+  display: flex; align-items: center; gap: 5px;
+  border: 1px solid var(--hair); border-radius: 9px; background: rgba(255, 255, 255, .04);
+  color: var(--muted);
+}
+.sbox input {
+  flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent;
+  color: var(--fg); font-size: 12px; font-family: inherit;
+  user-select: text; -webkit-user-select: text;
+}
+.sbox input::placeholder { color: rgba(236, 229, 211, .34); }
+.sbox .q-clear {
+  display: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(236, 229, 211, .14); color: var(--fg);
+  align-items: center; justify-content: center; flex: 0 0 auto;
+}
+.sbox .q-clear.show { display: flex; }
+.tbtn {
+  flex: 0 0 auto; height: 34px; padding: 0 8px; display: flex; align-items: center; gap: 4px;
+  border: 1px solid var(--hair); border-radius: 9px; background: transparent; color: var(--fg);
+  font-family: inherit; font-size: 11px; letter-spacing: .03em; white-space: nowrap;
+}
+.tbtn.on { background: var(--card); border-color: rgba(236, 229, 211, .42); }
+.tbtn svg { display: block; }
+
+/* 第三行：世界树导航（世界 → 阵营 · 世界关系开关） */
+#wbar {
+  position: fixed; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 95px); z-index: 20;
+  display: flex; align-items: center; gap: 5px; padding: 1px 14px 7px;
+  overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch;
+  touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none;
+  scrollbar-width: none; overscroll-behavior-x: contain;
+  background: rgba(4, 4, 10, .90);
+}
+#wbar.dragging { cursor: grabbing; }
+#wbar::-webkit-scrollbar { display: none; }
+#wbar::-webkit-scrollbar, #batchbar::-webkit-scrollbar { display: none; }
+.wchip {
+  flex: 0 0 auto; height: 26px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--hair); background: transparent; color: rgba(236, 229, 211, .72);
+  font-family: inherit; font-size: 10.5px; letter-spacing: .02em;
+}
+.wchip.on { background: var(--card); color: var(--fg); border-color: rgba(236, 229, 211, .45); }
+.wchip.wmode { color: #ece5d3; border-style: dashed; }
+.wchip.wmode.on { border-style: solid; background: #ece5d3; color: #0b0a12; border-color: transparent; font-weight: 600; }
+.wchip.ww { color: var(--fg); font-weight: 600; }
+.wchip.wc { color: rgba(236, 229, 211, .55); font-size: 10px; padding: 0 8px; }
+.wsep { flex: 0 0 auto; width: 1px; height: 14px; background: var(--hair); }
+.whint { flex: 0 0 auto; font-family: inherit; font-size: 10px; color: rgba(236, 229, 211, .35); padding-left: 2px; }
+
+/* 批量操作条 */
+#batchbar {
+  position: fixed; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + 126px); z-index: 19;
+  display: none; align-items: center; gap: 6px; padding: 1px 14px;
+  overflow-x: auto; white-space: nowrap; -webkit-overflow-scrolling: touch;
+}
+#batchbar.show { display: flex; }
+body[data-view="map"] #batchbar { display: none !important; }
+.b-n { flex: 0 0 auto; font-family: inherit; font-size: 10.5px; color: var(--muted); margin-right: 2px; }
+.b-n b { color: var(--fg); }
+.bbtn {
+  flex: 0 0 auto; height: 28px; padding: 0 10px; border-radius: 999px;
+  border: 1px solid var(--hair); background: rgba(10, 9, 18, .92); color: var(--fg);
+  font-family: inherit; font-size: 11px;
+}
+.bbtn.primary { background: #ece5d3; color: #0b0a12; border-color: transparent; font-weight: 600; }
+
+/* ---------- 星图 ---------- */
+/* 舞台从顶栏三行下方开始：星图任何星都不会钻到导航栏背后 */
+#stage { position: fixed; left: 0; right: 0; bottom: 0; top: var(--stage-top, calc(env(safe-area-inset-top, 0px) + 134px)); z-index: 1; touch-action: none; overflow: hidden; cursor: grab; }
+#stage:active { cursor: grabbing; }
+body[data-view="map"] #stage { display: none; }
+#bg-svg, #star-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#bg-svg { z-index: 1; pointer-events: none; }
+#star-svg { z-index: 2; }
+/* 角色星：每颗星的位置由 JS 每帧独立驱动（stepStars），这里只负责显隐/呼吸 */
+.node { cursor: pointer; transition: opacity .28s ease; }
+.node .halo { opacity: .16; transition: opacity .28s ease; }
+.node .selring { opacity: 0; transition: opacity .2s ease; }
+.node .chkmark { opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+.node.sel .halo { opacity: .42; }
+.node.sel .selring { opacity: 1; }
+.node.chk .selring { opacity: .9; stroke-dasharray: none; }
+.node.chk .chkmark { opacity: 1; }
+.edge-g { opacity: 0; transition: opacity .24s ease; pointer-events: none; }
+/* 角色星核呼吸：只缩放不移动中心，连线端点不脱节 */
+@keyframes coreBreath { from { transform: scale(.88); } to { transform: scale(1.12); } }
+.core {
+  transform-box: fill-box; transform-origin: center;
+  animation-name: coreBreath; animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite; animation-direction: alternate;
+}
+/* 三层星野以不同速度缓慢漂移 → 有纵深，像浮在宇宙里而不是贴在图上的点 */
+@keyframes driftA { from { transform: translate(0, 0); } to { transform: translate(-92px, 60px); } }
+@keyframes driftB { from { transform: translate(0, 0); } to { transform: translate(72px, -48px); } }
+.drift {
+  animation-name: driftA; animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite; animation-direction: alternate;
+}
+.drift.rev { animation-name: driftB; }
+/* 星点明灭：每颗各自节奏，--o 保留它本来的亮度 */
+@keyframes tw1 { 0%, 100% { opacity: var(--o, 1); } 50% { opacity: calc(var(--o, 1) * .12); } }
+@keyframes tw2 { 0%, 100% { opacity: calc(var(--o, 1) * .18); } 50% { opacity: var(--o, 1); } }
+.tw1, .tw2 { animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
+.tw1 { animation-name: tw1; }
+.tw2 { animation-name: tw2; }
+/* 星芒缓慢张缩（角色星与亮星共用） */
+@keyframes rayPulse { from { opacity: .28; } to { opacity: .95; } }
+.rays { animation-name: rayPulse; animation-timing-function: ease-in-out; animation-iteration-count: infinite; animation-direction: alternate; }
+.node-name {
+  font-family: inherit;
+  font-size: var(--node-name-fs, 27px); font-weight: 400; fill: rgba(240, 234, 221, .96);
+  paint-order: stroke; stroke: rgba(4, 4, 10, .92); stroke-width: var(--node-name-stroke, 6px); stroke-linejoin: round;
+  transition: opacity .18s ease, fill .18s ease;
+}
+.node-tag {
+  font-family: inherit;
+  font-size: var(--node-tag-fs, 16px); font-weight: 400; fill: rgba(236, 229, 211, .46);
+  paint-order: stroke; stroke: rgba(4, 4, 10, .9); stroke-width: var(--node-tag-stroke, 4px); stroke-linejoin: round;
+  letter-spacing: .04em;
+}
+.edge { transition: opacity .18s ease; }
+.rel-label {
+  font-family: inherit;
+  font-size: var(--rel-fs, 19px); fill: rgba(236, 229, 211, .76);
+  paint-order: stroke; stroke: rgba(4, 4, 10, .92); stroke-width: 6px; stroke-linejoin: round;
+}
+/* 选中某颗星时：无关的星压暗但仍可辨认（不再是几乎看不见的 .10） */
+.dim { opacity: .42 !important; }
+/* 选中某颗星时：它和与它有关系的星（含其他世界观里的关联角色）保持全亮；只调星体本身亮度，光圈不动 */
+.node.rel, .node.sel { opacity: 1 !important; }
+.hint {
+  position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+  text-align: center; font-size: 10.5px; letter-spacing: .10em;
+  color: rgba(236, 229, 211, .36); pointer-events: none; transition: opacity .7s ease;
+}
+#stage.hint-fade .hint { opacity: 0; }
+
+/* 视角归位：星图左下角常驻「全览」，迷失或放大后一点把全部星收进屏幕 */
+#cam-reset {
+  position: fixed; left: 16px; z-index: 40;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  height: 36px; padding: 0 12px; gap: 5px; border-radius: 999px;
+  border: 1px solid var(--hair); background: rgba(10, 9, 18, .88); color: var(--fg);
+  display: flex; align-items: center; justify-content: center;
+  font-family: inherit; font-size: 11.5px; letter-spacing: .06em;
+  opacity: .9; transition: background .15s ease, border-color .15s ease;
+}
+#cam-reset.show { border-color: rgba(236, 229, 211, .46); background: rgba(20, 18, 30, .95); }
+#cam-reset:active { background: rgba(30, 27, 44, .96); }
+body[data-view="map"] #cam-reset { display: none; }
+
+/* ---------- 星旁小卡片 → 悬浮小窗（点星出现，固定在屏幕上可拖动，只有右上角 X 才关闭） ---------- */
+#spop {
+  position: fixed; left: 0; top: 0; z-index: 45; width: 210px; display: none;
+  flex-direction: column; padding: 8px 9px 6px; overflow: hidden;
+  max-height: calc(100vh - 170px);
+  background: rgba(10, 9, 18, .95); color: var(--fg);
+  border: 1px solid rgba(236, 229, 211, .22); border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .5);
+  transition: opacity .15s ease; cursor: grab;
+}
+#spop.show { display: flex; }
+#spop.dragging { transition: none; cursor: grabbing; border-color: rgba(236, 229, 211, .46); box-shadow: 0 16px 40px rgba(0, 0, 0, .62); }
+#spop select, #spop button, #spop input { cursor: pointer; }
+#spop textarea { cursor: text; }
+/* 除输入框/下拉/列表滚动区外，整张卡面都可按住拖动（触屏阻断系统滚动） */
+.sp-head, .sp-sub, .sp-sec, .sp-frow, .sp-tags, .sp-wdesc, .sp-wcamp { touch-action: none; }
+#spop.offscreen { opacity: 0; pointer-events: none; }
+/* 导图视图也用同款悬浮小窗（点角色出现、可拖动、切角色只换内容不关闭） */
+.sp-head { display: flex; align-items: center; gap: 5px; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.sp-grip { display: flex; align-items: center; flex: 0 0 auto; opacity: .34; color: var(--fg); margin: 0 1px; }
+.sp-ico { display: flex; opacity: .8; flex: 0 0 auto; }
+.sp-name {
+  flex: 1; min-width: 0; font-size: 13px; font-weight: 600; letter-spacing: .03em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sp-close {
+  width: 22px; height: 22px; padding: 0; border-radius: 6px; flex: 0 0 auto;
+  border: 1px solid var(--hair); background: transparent; color: var(--fg);
+  display: flex; align-items: center; justify-content: center;
+}
+.sp-frow { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.sp-fk { flex: 0 0 auto; width: 34px; font-family: inherit; font-size: 10px; color: var(--muted); white-space: nowrap; }
+.sp-frow .sp-sel { flex: 1; }
+.sp-descbox { position: relative; margin-top: 4px; }
+.sp-desc {
+  width: 100%; height: 44px; resize: none; padding: 4px 6px 14px; border-radius: 8px;
+  border: 1px solid rgba(236, 229, 211, .16); background: #16141f; color: var(--fg);
+  font-family: inherit; font-size: 11px; line-height: 1.55; outline: none;
+  user-select: text; -webkit-user-select: text;
+}
+.sp-desc:focus { border-color: rgba(236, 229, 211, .42); }
+.sp-desc::placeholder { color: rgba(236, 229, 211, .3); }
+.sp-count {
+  position: absolute; right: 6px; bottom: 4px; font-family: inherit;
+  font-size: 9px; color: rgba(236, 229, 211, .4); pointer-events: none;
+}
+.sp-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.sp-tags span {
+  font-family: inherit; font-size: 9.5px; padding: 1px 6px; border-radius: 999px;
+  border: 1px solid var(--hair); color: var(--muted);
+}
+.sp-sub { font-family: inherit; font-size: 9.5px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+/* 列表最多先露 5 行（5 × 29px），其余在列表内往下滚 */
+.sp-list {
+  margin-top: 4px; padding-top: 2px; border-top: 1px solid var(--hair);
+  overflow-y: auto; -webkit-overflow-scrolling: touch; max-height: 122px; overscroll-behavior: contain;
+}
+.sp-row { display: flex; align-items: center; gap: 6px; padding: 1px 0; }
+.sp-k {
+  flex: 0 0 auto; width: 60px; font-size: 11px; color: rgba(236, 229, 211, .74);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sp-r {
+  flex: 1; min-width: 0; text-align: right; font-family: inherit; font-size: 10px;
+  color: rgba(236, 229, 211, .66); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sp-sel {
+  flex: 1; min-width: 0; height: 22px; padding: 0 3px; border-radius: 6px;
+  border: 1px solid rgba(236, 229, 211, .16); background: #16141f; color: var(--fg);
+  font-family: inherit; font-size: 10.5px;
+}
+.sp-list::-webkit-scrollbar { width: 3px; }
+.sp-list::-webkit-scrollbar-thumb { background: rgba(236, 229, 211, .2); border-radius: 3px; }
+.sp-sec { margin: 4px 0 0; font-family: inherit; font-size: 9.5px; letter-spacing: .12em; color: rgba(236, 229, 211, .4); }
+.sp-wdesc {
+  margin-top: 6px; font-family: inherit; font-size: 10.5px; line-height: 1.65;
+  color: rgba(236, 229, 211, .66); max-height: 66px; overflow-y: auto;
+}
+.sp-wcamp { padding: 5px 0; border-bottom: 1px solid rgba(236, 229, 211, .08); font-family: inherit; }
+.sp-wcamp:last-child { border-bottom: 0; }
+.sp-wcamp b { display: block; font-size: 11.5px; font-weight: 600; color: #ece5d3; }
+.sp-wcamp b i { font-style: normal; font-weight: 400; font-size: 9.5px; color: var(--muted); margin-left: 3px; }
+.sp-wcamp p { margin: 2px 0 0; font-size: 10px; line-height: 1.6; color: rgba(236, 229, 211, .52); }
+.sp-wcamp em { display: block; margin-top: 2px; font-style: normal; font-size: 10px; color: rgba(236, 229, 211, .72); }
+
+/* ---------- 导图：羊皮纸思维导图（中心角色 → 关系分类 → 角色） ---------- */
+#map-wrap { position: fixed; inset: 0; z-index: 3; display: none; overflow: hidden; touch-action: none; }
+body[data-view="map"] #map-wrap { display: block; }
+#mm { position: absolute; left: 0; top: 0; width: 4000px; height: 4000px; transform-origin: 0 0; }
+#mm.mm-glide { transition: transform .34s cubic-bezier(.22, .8, .25, 1); }
+#mm svg.mm-lines { position: absolute; left: 0; top: 0; width: 4000px; height: 4000px; overflow: visible; pointer-events: none; }
+#mm svg.mm-lines path { fill: none; stroke: rgba(59, 47, 33, .4); stroke-width: 1; stroke-linecap: round; }
+#mm svg.mm-lines path.mm-newline { stroke-dasharray: 1; stroke-dashoffset: 1; animation: mmDraw .5s ease-out forwards; }
+.mm-new { animation: mmSprout .48s cubic-bezier(.22, .8, .25, 1) both; }
+.mm-l.mm-child { font-size: 11.5px; padding: 0 6px; background: rgba(255, 252, 243, .92); }
+.mm-l.lnk .nm::after { content: " ↔"; font-size: 9.5px; opacity: .55; }
+.mm-l.open { background: #fbf6ea; border-color: #3b2f21; box-shadow: 0 0 0 2px rgba(59, 47, 33, .12); }
+/* 中心节点：一枚双层细框的小牌 */
+.mm-c {
+  position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  border: 1px solid rgba(59, 47, 33, .62); border-radius: 2px; background: #fbf6ea;
+  box-shadow: inset 0 0 0 3px #f3ead9, inset 0 0 0 4px rgba(59, 47, 33, .22);
+}
+.mm-c b { font-size: 14px; font-weight: 600; letter-spacing: .08em; max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-c span { font-family: inherit; font-size: 8.5px; color: var(--muted); margin-top: 3px; letter-spacing: .04em; }
+/* 一级：关系分类 */
+.mm-p {
+  position: absolute; display: flex; align-items: center; justify-content: center; gap: 4px;
+  border: 1px solid rgba(59, 47, 33, .55); border-radius: 999px; background: rgba(243, 234, 217, .96);
+  font-size: 10.5px; letter-spacing: .14em;
+}
+.mm-p i { font-family: inherit; font-style: normal; font-size: 8.5px; color: var(--muted); }
+/* 二级：角色 */
+.mm-l {
+  position: absolute; display: flex; align-items: center; gap: 5px; padding: 0 7px;
+  border: 1px solid rgba(59, 47, 33, .32); border-radius: 2px; background: rgba(255, 252, 243, .80);
+  font-size: 12px; cursor: pointer;
+}
+.mm-l.extra { border-style: dashed; }
+.mm-l.sel { background: #fbf6ea; border-color: rgba(59, 47, 33, .62); }
+.mm-l .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-l .pc { flex: 0 0 auto; font-family: inherit; font-size: 8.5px; color: var(--muted); }
+.mm-l .sg { flex: 0 0 auto; opacity: .5; display: flex; }
+.mm-l.rev .sg { order: 2; }
+.mm-l.rev .nm { text-align: right; }
+.mm-l.open { background: #fbf6ea; border-color: #3b2f21; box-shadow: 0 0 0 2px rgba(59, 47, 33, .12); }
+/* 换中心时的「生根发芽」：线从中心长出、节点从中心向外舒展，整张图纸轻微回旋 */
+/* 注意：不能让 #mm 自身带 transform 动画（会盖掉平移/缩放的 inline transform），只让节点从中心舒展 */
+#mm.mm-grow .mm-c, #mm.mm-grow .mm-p, #mm.mm-grow .mm-l { animation: mmSprout .54s cubic-bezier(.2, .8, .2, 1) both; }
+#mm.mm-grow .mm-c { animation-delay: 0s; }
+#mm.mm-grow .mm-p { animation-delay: .05s; }
+#mm.mm-grow .mm-l { animation-delay: .12s; }
+#mm.mm-grow svg.mm-lines path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: mmDraw .6s ease-out forwards; }
+@keyframes mmSprout {
+  from { opacity: 0; transform: translate(var(--gx, 0px), var(--gy, 0px)) scale(.28); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes mmDraw { to { stroke-dashoffset: 0; } }
+@keyframes mmSway { from { transform: rotate(-1.4deg) scale(.992); } to { transform: none; } }
+/* 点导图里的角色：在它旁边展开关系分支（不换页、不换中心） */
+.mm-exp {
+  position: absolute; z-index: 5; width: 166px; max-height: 62vh; overflow-y: auto;
+  border: 1px solid rgba(59, 47, 33, .46); border-radius: 2px; background: rgba(251, 246, 234, .97);
+  box-shadow: 0 10px 24px rgba(59, 47, 33, .20); padding: 7px 8px 8px; -webkit-overflow-scrolling: touch;
+}
+.mm-exp-h { display: flex; align-items: center; gap: 5px; padding-bottom: 5px; margin-bottom: 4px; border-bottom: 1px solid rgba(59, 47, 33, .16); }
+.mm-exp-h b { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; letter-spacing: .06em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-exp-h button {
+  flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%;
+  background: rgba(59, 47, 33, .08); color: #3b2f21; display: flex; align-items: center;
+  justify-content: center; font-size: 12px; line-height: 1;
+}
+.mm-exp-h .mm-exp-back { width: auto; border-radius: 999px; padding: 0 7px; font-size: 10px; }
+.mm-exp-g { margin-top: 5px; font-family: inherit; font-size: 9px; letter-spacing: .10em; color: rgba(59, 47, 33, .52); }
+.mm-exp-n { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.mm-exp-n button {
+  border: 1px solid rgba(59, 47, 33, .28); border-radius: 2px; background: rgba(255, 252, 243, .72);
+  color: #3b2f21; font-family: inherit; font-size: 11px; padding: 2px 6px; line-height: 1.4;
+}
+.mm-exp-n button.cur { background: #3b2f21; color: #f3ead9; border-color: transparent; }
+.mm-exp-empty { font-family: inherit; font-size: 10px; color: rgba(59, 47, 33, .55); padding: 4px 0; }
+.mm-tip {
+  font-family: inherit; font-size: 11.5px; line-height: 1.85; color: #3b2f21;
+  background: rgba(251, 246, 234, .9); border: 1px solid rgba(59, 47, 33, .22);
+  border-radius: 2px; padding: 6px 10px;
+}
+.mempty { font-family: inherit; font-size: 11.5px; color: var(--muted); padding: 12px 0 0 2px; line-height: 1.9; }
+/* 钻取后回中心 */
+#mm-home {
+  position: fixed; left: 14px; z-index: 40; display: none;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 22px);
+  align-items: center; gap: 5px; padding: 8px 13px; border-radius: 999px;
+  border: 1px solid rgba(59, 47, 33, .42); background: rgba(251, 246, 234, .95);
+  color: #3b2f21; font-family: inherit; font-size: 11.5px; letter-spacing: .06em;
+}
+body[data-view="map"] #mm-home.show { display: flex; }
+
+/* ---------- 导图里的悬浮窗：天文手稿纸质风（暖纸底 + 深墨字 + 细线框，保证可读） ---------- */
+body[data-view="map"] #spop {
+  width: 238px; max-height: calc(100vh - 150px); padding: 12px 12px 10px; border-radius: 2px;
+  background: #f8f1e1; color: #2b2116;
+  border: 1px solid rgba(59, 47, 33, .58);
+  box-shadow: inset 0 0 0 3px #f3ead9, inset 0 0 0 4px rgba(59, 47, 33, .2), 0 12px 28px rgba(59, 47, 33, .28);
+}
+body[data-view="map"] #spop.dragging { box-shadow: inset 0 0 0 3px #f3ead9, inset 0 0 0 4px rgba(59, 47, 33, .26), 0 16px 34px rgba(59, 47, 33, .36); border-color: #3b2f21; }
+body[data-view="map"] #spop .sp-name { font-size: 15px; color: #2a1f13; letter-spacing: .06em; }
+body[data-view="map"] #spop .sp-ico { color: #3b2f21; opacity: .9; }
+body[data-view="map"] #spop .sp-grip { color: #3b2f21; opacity: .55; }
+body[data-view="map"] #spop .sp-close { width: 24px; height: 24px; border-color: rgba(59, 47, 33, .4); background: rgba(255, 252, 243, .7); color: #2a1f13; }
+body[data-view="map"] #spop .sp-fk { width: 38px; }
+body[data-view="map"] #spop .sp-sub,
+body[data-view="map"] #spop .sp-sec,
+body[data-view="map"] #spop .sp-fk,
+body[data-view="map"] #spop .sp-k,
+body[data-view="map"] #spop .sp-r,
+body[data-view="map"] #spop .sp-count,
+body[data-view="map"] #spop .sp-wdesc,
+body[data-view="map"] #spop .sp-wcamp p,
+body[data-view="map"] #spop .mempty { color: rgba(43, 33, 22, .74); font-size: 11px; line-height: 1.65; }
+body[data-view="map"] #spop .sp-sec { font-size: 10px; letter-spacing: .14em; color: rgba(43, 33, 22, .56); margin-top: 7px; }
+body[data-view="map"] #spop .sp-sub { font-size: 10.5px; color: rgba(43, 33, 22, .62); }
+body[data-view="map"] #spop .sp-list { border-top-color: rgba(59, 47, 33, .22); max-height: 146px; margin-top: 6px; padding-top: 3px; }
+body[data-view="map"] #spop .sp-row { padding: 2.5px 0; border-bottom: 1px solid rgba(59, 47, 33, .07); }
+body[data-view="map"] #spop .sp-sel { height: 24px; }
+body[data-view="map"] #spop .sp-frow { margin-top: 5px; }
+body[data-view="map"] #spop .sp-descbox { margin-top: 6px; }
+body[data-view="map"] #spop .sp-sub { margin-top: 5px; }
+body[data-view="map"] #spop .sp-sec { margin: 5px 0 1px; }
+body[data-view="map"] #spop .sp-row:last-child { border-bottom: 0; }
+body[data-view="map"] #spop .sp-sel,
+body[data-view="map"] #spop .sp-desc {
+  background: #fffcf4; color: #2a1f13; border-color: rgba(59, 47, 33, .32);
+  font-family: inherit; font-size: 11.5px;
+}
+body[data-view="map"] #spop .sp-desc { height: 68px; line-height: 1.65; }
+body[data-view="map"] #spop .sp-desc::placeholder { color: rgba(43, 33, 22, .38); }
+body[data-view="map"] #spop .sp-tags span { border-color: rgba(59, 47, 33, .28); color: rgba(43, 33, 22, .72); }
+body[data-view="map"] #spop .sp-wcamp { border-bottom-color: rgba(59, 47, 33, .12); }
+body[data-view="map"] #spop .sp-wcamp b { color: #2a1f13; font-size: 12.5px; }
+body[data-view="map"] #spop .sp-wcamp b i { color: rgba(43, 33, 22, .58); font-size: 10px; }
+body[data-view="map"] #spop .sp-wcamp em { color: rgba(43, 33, 22, .72); font-size: 10.5px; }
+body[data-view="map"] #spop .sp-list::-webkit-scrollbar-thumb { background: rgba(59, 47, 33, .28); }
+
+/* ---------- 加号（纯色，无渐变） ---------- */
+#fab {
+  position: fixed; right: 16px; z-index: 40;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 20px);
+  width: 50px; height: 50px; border-radius: 50%; padding: 0; border: 0;
+  display: flex; align-items: center; justify-content: center;
+  color: #04040a; background: #ece5d3;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
+}
+body[data-view="map"] #fab { color: #f3ead9; background: #3b2f21; box-shadow: 0 6px 18px rgba(59, 47, 33, .28); }
+
+/* ---------- 新增弹窗（添星 / 添世界） ---------- */
+#sheet-mask { position: fixed; inset: 0; z-index: 50; display: none; background: rgba(4, 4, 10, .62); }
+#sheet-mask.show { display: block; }
+#sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; max-height: 92vh; overflow-y: auto;
+  padding: 16px 18px calc(env(safe-area-inset-bottom, 0px) + 18px);
+  background: #0d0c16; border-top: 1px solid rgba(236, 229, 211, .18);
+}
+.sh-tabs { display: flex; gap: 6px; margin-bottom: 13px; }
+.sh-tab {
+  flex: 1; height: 32px; border-radius: 8px; border: 1px solid rgba(236, 229, 211, .16);
+  background: transparent; color: rgba(236, 229, 211, .6); font-family: inherit; font-size: 12.5px;
+}
+.sh-tab.on { background: #ece5d3; color: #0b0a12; border-color: transparent; font-weight: 600; }
+#sheet h2 { margin: 0 0 5px; font-size: 15px; font-weight: 600; letter-spacing: .06em; }
+#sheet p.tip { margin: 0 0 13px; font-size: 11px; line-height: 1.75; color: rgba(236, 229, 211, .48); font-family: inherit; }
+.field { margin-bottom: 12px; }
+.field label { display: block; font-family: inherit; font-size: 10.5px; letter-spacing: .06em; color: rgba(236, 229, 211, .55); margin-bottom: 6px; }
+.field input, .field select, .field textarea {
+  width: 100%; padding: 10px 11px; border-radius: 7px;
+  border: 1px solid rgba(236, 229, 211, .18); background: rgba(255, 255, 255, .04);
+  color: #f2eddd; font-size: 14px; font-family: inherit; outline: none;
+  user-select: text; -webkit-user-select: text;
+}
+.field textarea { font-size: 12.5px; line-height: 1.65; resize: none; min-height: 64px; }
+.row2 { display: flex; gap: 10px; }
+.row2 > * { flex: 1; min-width: 0; }
+.btns { display: flex; gap: 10px; margin-top: 16px; }
+.btns button {
+  flex: 1; padding: 11px; border-radius: 8px;
+  border: 1px solid rgba(236, 229, 211, .20); background: transparent;
+  color: #e6dfcd; font-size: 13.5px; font-family: inherit;
+}
+.btns button.primary { background: #ece5d3; border-color: transparent; color: #0b0a12; font-weight: 600; }
+.wc-row { display: flex; gap: 6px; margin-bottom: 6px; }
+.wc-name, .wc-desc {
+  height: 34px; padding: 0 9px; border-radius: 7px; min-width: 0;
+  border: 1px solid rgba(236, 229, 211, .18); background: rgba(255, 255, 255, .04);
+  color: #f2eddd; font-size: 12.5px; font-family: inherit; outline: none;
+  user-select: text; -webkit-user-select: text;
+}
+.wc-name { flex: 0 0 38%; }
+.wc-desc { flex: 1; }
+.wc-del {
+  flex: 0 0 32px; width: 32px; height: 34px; padding: 0; border-radius: 7px;
+  border: 1px solid rgba(236, 229, 211, .14); background: transparent; color: rgba(236, 229, 211, .6); font-size: 15px;
+}
+.mini {
+  height: 30px; padding: 0 11px; border-radius: 999px; border: 1px dashed rgba(236, 229, 211, .26);
+  background: transparent; color: rgba(236, 229, 211, .78); font-family: inherit; font-size: 11px;
+}
+
+/* ---------- 居中卡片弹窗（权重 / 归类 / 标签 / 输入） ---------- */
+.cmask {
+  position: fixed; inset: 0; z-index: 60; display: none;
+  align-items: center; justify-content: center; padding: 20px;
+  background: rgba(4, 4, 10, .76);
+}
+.cmask.show { display: flex; }
+#askmask { z-index: 66; }
+/* 导图「设置关系」小弹窗：暖纸 + 深墨，和导图纸面同一套语言 */
+#relmask { z-index: 68; background: rgba(30, 24, 16, .48); }
+#relmask .cbox { width: min(330px, 100%); background: #fbf6e9; color: #2b2116; border-color: rgba(59, 47, 33, .45); box-shadow: 0 14px 34px rgba(30, 22, 12, .34); }
+#relmask .chead b { color: #2b2116; }
+#relmask .cclose { color: #2b2116; border-color: rgba(59, 47, 33, .34); }
+#relmask .ctip { color: rgba(43, 33, 22, .86); font-size: 11.5px; line-height: 1.75; }
+#rel-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 2px 0 4px; }
+#rel-opts button {
+  height: 38px; border-radius: 6px; border: 1px solid rgba(59, 47, 33, .34);
+  background: #fffcf4; color: #2b2116; font-family: inherit; font-size: 12.5px; letter-spacing: .04em;
+}
+#rel-opts button:hover { border-color: #3b2f21; background: #ffffff; }
+#rel-opts button.on { background: #3b2f21; color: #f3ead9; border-color: transparent; font-weight: 600; }
+#relmask .cfoot button { border-color: rgba(59, 47, 33, .32); color: #2b2116; background: transparent; }
+.cbox {
+  width: min(342px, 100%); max-height: 76vh;
+  display: flex; flex-direction: column;
+  background: #0c0b15; border: 1px solid rgba(236, 229, 211, .16);
+  border-radius: 14px; padding: 15px 15px 13px; color: #ece5d3;
+}
+.chead { display: flex; align-items: center; justify-content: space-between; }
+.chead b { font-size: 15px; font-weight: 600; letter-spacing: .06em; }
+.cclose {
+  width: 28px; height: 28px; border-radius: 7px; padding: 0; flex: 0 0 auto;
+  border: 1px solid rgba(236, 229, 211, .16); background: transparent; color: #ece5d3;
+  display: flex; align-items: center; justify-content: center;
+}
+.ctip { margin: 7px 0 10px; font-family: inherit; font-size: 10.5px; line-height: 1.8; color: rgba(236, 229, 211, .5); }
+.cbody { overflow-y: auto; -webkit-overflow-scrolling: touch; flex: 1; min-height: 56px; margin: 0 -4px; padding: 0 4px; }
+.cfoot { display: flex; gap: 9px; margin-top: 11px; }
+.cfoot button {
+  flex: 1; padding: 9px; border-radius: 8px; font-family: inherit; font-size: 12.5px;
+  border: 1px solid rgba(236, 229, 211, .18); background: transparent; color: #e6dfcd;
+}
+.cfoot button.primary { background: #ece5d3; border-color: transparent; color: #0b0a12; font-weight: 600; }
+
+/* 星等权重行 */
+.wrow { padding: 8px 0 9px; border-bottom: 1px solid rgba(236, 229, 211, .10); }
+.wrow:last-child { border-bottom: 0; }
+.wmeta { display: flex; align-items: baseline; gap: 7px; font-family: inherit; }
+.wname { font-size: 13px; color: #ece5d3; font-weight: 500; }
+.wcnt { font-size: 10px; color: rgba(236, 229, 211, .42); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wval { font-size: 11px; color: rgba(236, 229, 211, .72); font-variant-numeric: tabular-nums; }
+.wdel { border: 0; background: transparent; color: rgba(236, 229, 211, .5); font-size: 10px; padding: 0 2px; text-decoration: underline; font-family: inherit; }
+.wrow input[type="range"] { width: 100%; margin: 6px 0 0; accent-color: #ece5d3; height: 18px; }
+
+/* 归类分组 */
+.grow { padding: 9px 0 10px; border-bottom: 1px solid rgba(236, 229, 211, .10); }
+.grow:last-of-type { border-bottom: 0; }
+.ghead { display: flex; align-items: center; gap: 7px; font-family: inherit; }
+.ghead b { font-size: 13px; }
+.ghead span { font-size: 10px; color: rgba(236, 229, 211, .45); flex: 1; min-width: 0; }
+.gfocus {
+  flex: 0 0 auto; height: 24px; padding: 0 9px; border-radius: 999px;
+  border: 1px solid rgba(236, 229, 211, .24); background: transparent; color: #ece5d3;
+  font-size: 10.5px; font-family: inherit;
+}
+.gdesc { margin-top: 5px; font-family: inherit; font-size: 10px; line-height: 1.65; color: rgba(236, 229, 211, .45); }
+.gcamps { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.gcamp { font-family: inherit; font-size: 9.5px; color: rgba(236, 229, 211, .56); border: 1px solid rgba(236, 229, 211, .12); border-radius: 999px; padding: 1px 6px; }
+.gcamp i { font-style: normal; opacity: .7; }
+.gchips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.gchip {
+  height: 24px; padding: 0 8px; border-radius: 6px;
+  border: 1px solid rgba(236, 229, 211, .16); background: rgba(255, 255, 255, .04);
+  color: #ece5d3; font-size: 11px; font-family: inherit;
+}
+.gtip { font-family: inherit; font-size: 10px; line-height: 1.8; color: rgba(236, 229, 211, .45); margin-top: 8px; }
+
+/* 标签列表（阵营/世界观） */
+.trow { display: flex; align-items: center; gap: 5px; padding: 7px 0; border-bottom: 1px solid rgba(236, 229, 211, .08); }
+.trow:last-child { border-bottom: 0; }
+.trow .tn { flex: 0 0 52px; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tsel {
+  flex: 1; min-width: 0; height: 28px; padding: 0 3px; border-radius: 7px;
+  border: 1px solid rgba(236, 229, 211, .16); background: #16141f; color: #ece5d3;
+  font-size: 10.5px; font-family: inherit;
+}
+.tsel:disabled { opacity: .45; }
+
+/* 输入对话框 */
+#ask-input {
+  width: 100%; height: 38px; padding: 0 10px; border-radius: 8px;
+  border: 1px solid rgba(236, 229, 211, .2); background: #16141f; color: #ece5d3;
+  font-size: 13.5px; font-family: inherit; outline: none;
+  user-select: text; -webkit-user-select: text;
+}
+#ask-input:focus { border-color: rgba(236, 229, 211, .5); }
+
+/* 轻提示 */
+#toast {
+  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 88px);
+  transform: translateX(-50%); z-index: 70; padding: 7px 14px; border-radius: 999px;
+  background: rgba(20, 18, 30, .96); border: 1px solid var(--hair); color: var(--fg);
+  font-size: 11.5px; font-family: inherit; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity .2s ease;
+}
+#toast.show { opacity: 1; }
+/* 导图亮色模式下的轻提示：暖纸底 + 深墨字（原深底深字看不清） */
+body[data-view="map"] #toast {
+  background: #fbf6e9; color: #2b2116; border-color: rgba(59, 47, 33, .48);
+  box-shadow: 0 6px 18px rgba(59, 47, 33, .22); font-size: 12px;
+}
+
+/* ---------- 交互反馈（克制的手感层：悬停 / 按压 / 点星涟漪 / 叶子轻弹） ---------- */
+.node .core { transition: fill .16s ease; }
+.node:hover .core, .node:active .core { fill: #ffffff; }
+.node:not(.sel):hover .selring { opacity: .58; }
+.node:hover .node-name { fill: #fffdf6; }
+.sel-pulse {
+  fill: none; stroke: #fffaf0; stroke-width: 1; pointer-events: none;
+  transform-box: fill-box; transform-origin: center;
+  animation: starRipple .78s cubic-bezier(.2, .7, .3, 1) forwards;
+}
+@keyframes starRipple { from { transform: scale(.55); opacity: .82; } to { transform: scale(2.9); opacity: 0; } }
+.fx-dust { pointer-events: none; transform-box: fill-box; transform-origin: center; animation: fxDust .66s ease-out forwards; }
+@keyframes fxDust { 0% { opacity: .8; transform: scale(1); } 100% { opacity: 0; transform: scale(.25); } }
+#map-wrap { cursor: grab; }
+#map-wrap:active { cursor: grabbing; }
+.mm-l, .mm-p, .mm-c { transition: background-color .18s ease, border-color .18s ease, box-shadow .18s ease, color .18s ease; }
+.mm-l:hover { background: #fffdf6; border-color: rgba(59, 47, 33, .58); box-shadow: 0 2px 9px rgba(59, 47, 33, .13); }
+.mm-l:active { background: #f3ead9; }
+.mm-l.open:hover { box-shadow: 0 0 0 2px rgba(59, 47, 33, .14), 0 3px 10px rgba(59, 47, 33, .16); }
+.mm-p:hover { background: #fffdf6; border-color: rgba(59, 47, 33, .62); }
+.mm-c:hover { background: #fffdf6; }
+.mm-l.tap, .mm-c.tap { animation: mmTap .46s ease-out; }
+@keyframes mmTap { 0% { box-shadow: 0 0 0 0 rgba(59, 47, 33, .38); } 100% { box-shadow: 0 0 0 12px rgba(59, 47, 33, 0); } }
+@media (hover: none) {
+  /* 触屏没有 hover：按下态给一点即时反馈 */
+  .node:active .core { fill: #ffffff; }
+  .mm-l:active { background: #f3ead9; border-color: #3b2f21; }
+}
+</style>
+</head>
+<body data-view="star">
+<div id="paper"></div>
+<div id="space"><canvas id="space-cv"></canvas></div>
+
+<div id="top">
+  <h1>关系星图<small id="sub">读取中…</small></h1>
+  <div class="seg">
+    <button id="v-star" class="on" aria-label="星图">
+      <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round">
+        <path d="M10 2.6l1.35 4.05L15.4 8l-4.05 1.35L10 13.4 8.65 9.35 4.6 8l4.05-1.35z"/>
+        <circle cx="15.9" cy="14.9" r=".85" fill="currentColor" stroke="none"/>
+        <circle cx="4.9" cy="15.6" r=".62" fill="currentColor" stroke="none"/>
+      </svg>星图
+    </button>
+    <button id="v-map" aria-label="导图">
+      <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+        <circle cx="4.3" cy="10" r="1.7"/>
+        <circle cx="15.4" cy="5.1" r="1.5"/>
+        <circle cx="15.4" cy="14.9" r="1.5"/>
+        <path d="M6 10h3.2c1.1 0 1.4-.4 1.4-1.5V7c0-.9.4-1.9 1.5-1.9h1.6M6 10h3.2c1.1 0 1.4.4 1.4 1.5V13c0 .9.4 1.9 1.5 1.9h1.6"/>
+      </svg>导图
+    </button>
+  </div>
+  <button class="ico-btn" id="btn-weight" aria-label="星等权重" title="星等权重">
+    <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+      <path d="M3 5.4h14M3 10h14M3 14.6h14"/>
+      <circle cx="7.2" cy="5.4" r="1.8" fill="#04040a"/>
+      <circle cx="13" cy="10" r="1.8" fill="#04040a"/>
+      <circle cx="8.4" cy="14.6" r="1.8" fill="#04040a"/>
+    </svg>
+  </button>
+  <button class="ico-btn" id="btn-pop" aria-label="悬浮窗开关" title="悬浮窗：开">
+    <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.4" y="5" width="13.2" height="10" rx="1.8"/>
+      <path d="M6 8.2h4.4M6 11.4h2.8"/>
+      <path class="pop-off" d="M3.2 16.8L16.8 3.2"/>
+    </svg>
+  </button>
+  <button class="ico-btn" id="btn-close" aria-label="关闭" title="关闭">
+    <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+      <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+    </svg>
+  </button>
+</div>
+
+<div id="bar2">
+  <div class="sbox">
+    <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+      <circle cx="8.8" cy="8.8" r="4.6"/><path d="M12.3 12.3l3.6 3.6"/>
+    </svg>
+    <input id="q" type="text" inputmode="search" enterkeyhint="search" maxlength="24" autocomplete="off" placeholder="搜角色 / 世界观 / 阵营 / 世界书">
+    <button id="q-clear" class="q-clear" aria-label="清空搜索">
+      <svg viewBox="0 0 20 20" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+      </svg>
+    </button>
+  </div>
+  <button class="tbtn" id="btn-group" aria-label="按世界观归类" title="按世界观归类">
+    <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 3.2l6 3-6 3-6-3z"/><path d="M4 10l6 3 6-3M4 13.2l6 3 6-3"/>
+    </svg>归类
+  </button>
+  <button class="tbtn" id="btn-batch" aria-label="批量管理" title="批量管理">
+    <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.4 6l1.5 1.5 2.7-2.7M3.4 11l1.5 1.5 2.7-2.7M3.4 16l1.5 1.5 2.7-2.7M10.4 6h6.2M10.4 11h6.2M10.4 16h6.2"/>
+    </svg>批量
+  </button>
+  <button class="tbtn" id="btn-tags" aria-label="设置阵营与世界观" title="设置阵营与世界观">
+    <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3.6 9.4V4.3a.7.7 0 0 1 .7-.7h5.1l7 7a.8.8 0 0 1 0 1.1l-4.2 4.2a.8.8 0 0 1-1.1 0z"/>
+      <circle cx="7.2" cy="7.2" r="1" fill="currentColor" stroke="none"/>
+    </svg>标签
+  </button>
+</div>
+
+<div id="wbar"></div>
+
+<div id="batchbar">
+  <span class="b-n">已选 <b id="b-count">0</b> 颗</span>
+  <button class="bbtn" id="b-all">全选</button>
+  <button class="bbtn" id="b-world">设世界观</button>
+  <button class="bbtn" id="b-camp">设阵营</button>
+  <button class="bbtn" id="b-clear">清分类</button>
+  <button class="bbtn primary" id="b-done">完成</button>
+</div>
+
+<div id="stage">
+  <svg id="bg-svg" viewBox="-500 -500 1000 1000" preserveAspectRatio="xMidYMid meet"></svg>
+  <svg id="star-svg" viewBox="-500 -500 1000 1000" preserveAspectRatio="xMidYMid meet"></svg>
+  <div class="hint">点星看关系与编辑 · 双指缩放 · 拖动漫游</div>
+</div>
+
+<!-- 星旁小卡片 -->
+<div id="spop"></div>
+
+<button id="cam-reset" aria-label="全览全部星星" title="全览全部星星">
+  <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
+    <circle cx="10" cy="10" r="2.6"/>
+    <path d="M10 2.8v3.2M10 14v3.2M2.8 10H6M14 10h3.2"/>
+  </svg>
+  <span>全览</span>
+</button>
+
+<div id="map-wrap"><div id="mm"></div></div>
+
+<button id="mm-home" aria-label="回到你自己">
+  <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10 3.4l5.9 5.1v7.1a1 1 0 0 1-1 1h-3v-4.1H8.1v4.1h-3a1 1 0 0 1-1-1V8.5z"/>
+  </svg>回到你
+</button>
+
+<button id="fab" aria-label="新增">
+  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+    <path d="M12 5v14M5 12h14"/>
+  </svg>
+</button>
+
+<!-- 星等权重 -->
+<div id="wmask" class="cmask">
+  <div class="cbox" role="dialog" aria-label="星等权重">
+    <div class="chead">
+      <b>星等权重</b>
+      <button class="cclose" id="w-close" aria-label="关闭">
+        <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+        </svg>
+      </button>
+    </div>
+    <p class="ctip">星的大小默认按「与玩家的聊天消息量」分配：聊得越多，星越大越亮；聊得少，就小而淡。拖动滑条可以单独调整每颗星的大小权重。</p>
+    <div class="cbody" id="w-list"></div>
+    <div class="cfoot">
+      <button id="w-reset">全部恢复默认</button>
+      <button id="w-done" class="primary">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- 按世界观归类 -->
+<div id="gmask" class="cmask">
+  <div class="cbox" role="dialog" aria-label="按世界观归类">
+    <div class="chead">
+      <b>按世界观归类</b>
+      <button class="cclose" id="g-close" aria-label="关闭">
+        <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+        </svg>
+      </button>
+    </div>
+    <p class="ctip">点「看这组」只亮出同一世界观的角色和他们之间的关系；点角色名字直接定位到那颗星。</p>
+    <div class="cbody" id="g-list"></div>
+    <div class="cfoot"><button id="g-done" class="primary">完成</button></div>
+  </div>
+</div>
+
+<!-- 阵营与世界观列表 -->
+<div id="tmask" class="cmask">
+  <div class="cbox" role="dialog" aria-label="阵营与世界观">
+    <div class="chead">
+      <b>阵营与世界观</b>
+      <button class="cclose" id="t-close" aria-label="关闭">
+        <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+        </svg>
+      </button>
+    </div>
+    <p class="ctip">在列表里给每个角色选世界观和阵营（可留空）；下拉里的「＋ 新建…」可以直接加新的世界观 / 阵营。更详细的描述在星图里点那颗星的卡片上写。</p>
+    <div class="cbody" id="t-list"></div>
+    <div class="cfoot"><button id="t-done" class="primary">完成</button></div>
+  </div>
+</div>
+
+<!-- 输入框 -->
+<div id="askmask" class="cmask">
+  <div class="cbox" role="dialog" aria-label="输入">
+    <div class="chead">
+      <b id="ask-title">设置</b>
+      <button class="cclose" id="ask-x" aria-label="关闭">
+        <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+        </svg>
+      </button>
+    </div>
+    <p class="ctip" id="ask-tip"></p>
+    <input id="ask-input" list="ask-dl" maxlength="24" autocomplete="off">
+    <datalist id="ask-dl"></datalist>
+    <div class="cfoot">
+      <button id="ask-cancel">取消</button>
+      <button id="ask-ok" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 设置关系（导图点已展开过的子叶时用） -->
+<div id="relmask" class="cmask">
+  <div class="cbox" role="dialog" aria-label="设置关系">
+    <div class="chead">
+      <b id="rel-title">设置关系</b>
+      <button class="cclose" id="rel-x" aria-label="关闭">
+        <svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">
+          <path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/>
+        </svg>
+      </button>
+    </div>
+    <p class="ctip" id="rel-tip"></p>
+    <div id="rel-opts"></div>
+    <div class="cfoot"><button id="rel-cancel">取消</button></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<div id="sheet-mask">
+  <div id="sheet">
+    <div class="sh-tabs">
+      <button class="sh-tab on" data-tab="star">添一颗星</button>
+      <button class="sh-tab" data-tab="world">添世界 / 阵营</button>
+    </div>
+    <div id="tab-star">
+      <h2>在星图上添一颗星</h2>
+      <p class="tip">只画在星图上，不会加进聊天页、也不会进关系网设置。随时可以移除。</p>
+      <div class="field"><label>名字（最多 12 字）</label><input id="f-name" maxlength="12" placeholder="比如：林望舒"></div>
+      <div class="row2">
+        <div class="field"><label>世界观</label><select id="f-world"></select></div>
+        <div class="field"><label>阵营</label><select id="f-camp"></select></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>与你的关系</label><select id="f-rel"></select></div>
+        <div class="field"><label>与谁还有关系（可选）</label><select id="f-peer"></select></div>
+      </div>
+      <div class="row2">
+        <div class="field"><label>那层关系</label><select id="f-peerrel"></select></div>
+      </div>
+      <div class="btns">
+        <button id="f-cancel">取消</button>
+        <button id="f-save" class="primary">添上</button>
+      </div>
+    </div>
+    <div id="tab-world" style="display:none;">
+      <h2>添一个世界 / 阵营</h2>
+      <p class="tip">世界观用来给角色归类；阵营属于某个世界观，只在这个世界观下面出现。</p>
+      <div class="field"><label>世界名（最多 20 字）</label><input id="w-name" maxlength="20" placeholder="比如：仙侠世界"></div>
+      <div class="field"><label id="w-desc-lab">世界观简介（选填）</label><textarea id="w-desc" rows="3" placeholder="一句话描述这个世界"></textarea></div>
+      <div class="field">
+        <label>这个世界的阵营（选填，可加多个）</label>
+        <div id="w-camps"></div>
+        <button class="mini" id="w-addcamp" type="button">＋ 再加一个阵营</button>
+      </div>
+      <div class="btns">
+        <button id="w-cancel">取消</button>
+        <button id="w-save" class="primary">创建世界</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   常量 / 示例数据
+   ============================================================ */
+const DB_NAME = 'bairimeng';
+const EXTRA_KEY = 'bm_relmap_extra';
+const WEIGHT_KEY = 'bm_relmap_weights';
+const REL_TYPES = ['无', '朋友', '恋人', '家人', '同事', '陌生人', '宿敌', '仇人', '厌恶'];
+const ME = '__me__';
+/* 18 人复杂关系示例：只在 URL 带 ?demo=1 时加载（内存里跑，不写 IndexedDB、不进聊天页） */
+const DEMO_CHARS = [
+  { id: 'd1',  name: '林望舒', relation: '恋人',   peerRelations: { d2: '朋友', d3: '宿敌', d9: '家人', d8: '同事', d13: '朋友', d18: '朋友' } },
+  { id: 'd2',  name: '沈砚',   relation: '朋友',   peerRelations: { d1: '朋友', d4: '同事', d5: '恋人', d11: '朋友', d16: '朋友' } },
+  { id: 'd3',  name: '苏晚',   relation: '同事',   peerRelations: { d1: '宿敌', d7: '朋友', d9: '厌恶', d10: '恋人', d17: '朋友' } },
+  { id: 'd4',  name: '陈屿',   relation: '家人',   peerRelations: { d2: '同事', d6: '朋友', d8: '宿敌', d14: '家人' } },
+  { id: 'd5',  name: '阿雾',   relation: '朋友',   peerRelations: { d2: '恋人', d7: '同事', d1: '朋友', d11: '朋友', d17: '朋友' } },
+  { id: 'd6',  name: '闻舟',   relation: '陌生人', peerRelations: { d4: '朋友', d11: '宿敌', d10: '同事', d15: '朋友' } },
+  { id: 'd7',  name: '白桃',   relation: '朋友',   peerRelations: { d3: '朋友', d5: '同事', d12: '恋人', d9: '朋友', d16: '朋友' } },
+  { id: 'd8',  name: '江迟',   relation: '同事',   peerRelations: { d1: '同事', d4: '宿敌', d9: '恋人', d15: '同事', d16: '朋友' } },
+  { id: 'd9',  name: '顾清野', relation: '家人',   peerRelations: { d1: '家人', d3: '厌恶', d7: '朋友', d8: '恋人', d14: '朋友' } },
+  { id: 'd10', name: '陆时',   relation: '同事',   peerRelations: { d3: '恋人', d6: '同事', d14: '宿敌', d18: '同事' } },
+  { id: 'd11', name: '温言',   relation: '朋友',   peerRelations: { d2: '朋友', d6: '宿敌', d12: '朋友', d13: '仇人', d5: '朋友' } },
+  { id: 'd12', name: '季夏',   relation: '陌生人', peerRelations: { d7: '恋人', d11: '朋友', d13: '同事', d16: '朋友' } },
+  { id: 'd13', name: '黎川',   relation: '宿敌',   peerRelations: { d11: '仇人', d12: '同事', d1: '朋友', d17: '宿敌', d18: '朋友' } },
+  { id: 'd14', name: '夏栀',   relation: '朋友',   peerRelations: { d10: '宿敌', d9: '朋友', d15: '同事', d4: '家人' } },
+  { id: 'd15', name: '许知',   relation: '同事',   peerRelations: { d14: '同事', d6: '朋友', d8: '同事', d16: '恋人' } },
+  { id: 'd16', name: '程野',   relation: '朋友',   peerRelations: { d15: '恋人', d7: '朋友', d8: '朋友', d12: '朋友', d2: '朋友' } },
+  { id: 'd17', name: '宋遥',   relation: '陌生人', peerRelations: { d13: '宿敌', d3: '朋友', d5: '朋友', d18: '恋人' } },
+  { id: 'd18', name: '叶栖',   relation: '厌恶',   peerRelations: { d17: '恋人', d9: '朋友', d1: '朋友', d10: '同事', d13: '朋友' } }
+];
+/* 示例聊天条数（只给 ?demo=1 用，让星等差异看得出来） */
+const DEMO_COUNTS = {
+  d1: 3280, d2: 1760, d3: 2450, d4: 880, d5: 2640, d6: 140, d7: 1420, d8: 690, d9: 470,
+  d10: 95, d11: 1580, d12: 52, d13: 310, d14: 415, d15: 78, d16: 1130, d17: 36, d18: 720
+};
+/* 示例世界树（只在 ?demo=1 且本地没有时用）：世界观 → 阵营（阵营只属于它的世界观） */
+const DEMO_TREE = {
+  worlds: [
+    { id: 'w1', name: '仙侠世界', desc: '人、仙、魔三界并立，天界掌秩序、魔界主杀伐、人间夹在中间。', camps: [
+      { id: 'c1', name: '天界', desc: '执掌天条与轮回，仙官云集。' },
+      { id: 'c2', name: '魔界', desc: '以强者为尊，血色雾海无界无主。' },
+      { id: 'c3', name: '人间', desc: '凡人与散修混居的烟火地。' } ] },
+    { id: 'w2', name: '近代上海', desc: '十里洋场的民国旧影，商行、报馆、洋行在雨夜互相角力。', camps: [
+      { id: 'c4', name: '商行', desc: '码头与银元的生意。' },
+      { id: 'c5', name: '报馆', desc: '铅字印出真相与流言。' },
+      { id: 'c6', name: '洋行', desc: '租界里的旧约与暗账。' } ] },
+    { id: 'w3', name: '架空学院', desc: '悬于云上的学院，星院观星象、月院掌夜课，两院旧约未散。', camps: [
+      { id: 'c7', name: '星院', desc: '占星与观象的学徒。' },
+      { id: 'c8', name: '月院', desc: '夜行与秘仪的守夜人。' } ] }
+  ]
+};
+/* 示例分配：[世界观名, 阵营名]（d12 / d13 / d17 故意不分类，用来看「未设世界观」组） */
+const DEMO_ASSIGN = {
+  d1: ['仙侠世界', '天界'], d2: ['仙侠世界', '天界'], d3: ['仙侠世界', '魔界'], d5: ['仙侠世界', '魔界'],
+  d7: ['仙侠世界', '人间'], d11: ['仙侠世界', '人间'],
+  d4: ['近代上海', '商行'], d9: ['近代上海', '商行'], d8: ['近代上海', '报馆'], d14: ['近代上海', '报馆'],
+  d15: ['近代上海', '洋行'],
+  d16: ['架空学院', '星院'], d18: ['架空学院', '星院'], d10: ['架空学院', '月院'], d6: ['架空学院', '月院']
+};
+/* 示例世界书（?demo=1 搜索用；真实模式读 kv.worldBook） */
+const DEMO_WB = {
+  folders: [],
+  entries: [
+    { id: 'w1', text: '仙侠世界：林望舒与苏晚师出同门，后因天界与魔界之争反目成仇；阿雾、白桃、温言亦在此界。', keywords: ['仙侠'], autoKeywords: ['仙侠', '天界', '魔界', '人间'] },
+    { id: 'w2', text: '架空学院：星院与月院的旧约。程野、叶栖在星院，陆时、闻舟在月院，许知在两院之间奔走。', keywords: ['学院'], autoKeywords: ['学院', '星院', '月院'] }
+  ]
+};
+
+/* 关系 → 线型（星图只有一种星色，关系靠线宽/线型区分，不用彩色） */
+function edgeStyle(rel) {
+  const r = normRel(rel);
+  if (r === '恋人' || r === '家人') return { w: 1.7, dash: '0' };
+  if (r === '宿敌' || r === '仇人' || r === '厌恶') return { w: 1.3, dash: '5 5' };
+  if (r === '陌生人') return { w: 1.1, dash: '1.6 4.4' };
+  return { w: 1.25, dash: '0' };
+}
+
+let state = {
+  me: { id: ME, name: '你', avatar: '', relation: '' },
+  chars: [], extra: [], nodes: [], edges: [],
+  counts: {}, chatMax: 0,
+  meta: {}, tree: { worlds: [] }, wb: [],
+  sel: null, selEl: null, view: 'star',
+  query: '', groupSel: null, treeSel: null,
+  wmode: false, batch: false, checked: new Set()
+};
+/* 基础视野（k=1 时的半个视口，世界单位）：宽固定 500，高按屏幕比例撑满 */
+const VB = { baseHalf: 500 };
+/* 宇宙世界边界：比一屏大一圈，能左右/上下拖动漫游；zoomOut 能看到整个宇宙 */
+const WORLD = { xMax: 650, yMax: 1300 };
+const CAM_MIN = 0.35, CAM_MAX = 3.6;
+let cam = { x: 0, y: 0, k: 1 };
+let fitCam = { x: 0, y: 0, k: 1 };   /* 最近一次自动适配的视角：与它一致时隐藏复位按钮 */
+let camAnimId = 0;
+/* 设备自适应系数：让星的大小 / 漂浮幅度随屏幕短边同步缩放（手机与电脑上的相对观感一致） */
+let layoutR = 1;
+/* 星图选中动画：镜头沿随机弧线滑到目标星，星图整片轻微旋转；到位后把选中星钉在正中 */
+let flyState = null, pinnedStar = null;
+
+/* ============================================================
+   基础工具 / 存储
+   ============================================================ */
+function idbGetAll(store) {
+  return new Promise(res => {
+    const r = indexedDB.open(DB_NAME);
+    r.onsuccess = () => {
+      try {
+        const tx = r.result.transaction(store, 'readonly');
+        const q = tx.objectStore(store).getAll();
+        q.onsuccess = () => res(q.result || []);
+        q.onerror = () => res([]);
+      } catch (e) { res([]); }
+    };
+    r.onerror = () => res([]);
+  });
+}
+function idbGet(store, key) {
+  return new Promise(res => {
+    const r = indexedDB.open(DB_NAME);
+    r.onsuccess = () => {
+      try {
+        const tx = r.result.transaction(store, 'readonly');
+        const q = tx.objectStore(store).get(key);
+        q.onsuccess = () => res(q.result || null);
+        q.onerror = () => res(null);
+      } catch (e) { res(null); }
+    };
+    r.onerror = () => res(null);
+  });
+}
+/* 写回 characters（只动在星旁小卡里改的那条记录；其余字段原样） */
+function idbPut(store, val) {
+  return new Promise(res => {
+    const r = indexedDB.open(DB_NAME);
+    r.onsuccess = () => {
+      try {
+        const tx = r.result.transaction(store, 'readwrite');
+        tx.objectStore(store).put(val);
+        tx.oncomplete = () => res(true);
+        tx.onerror = () => res(false);
+        tx.onabort = () => res(false);
+      } catch (e) { res(false); }
+    };
+    r.onerror = () => res(false);
+  });
+}
+function notifyParent() {
+  try { if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'relmap-data-changed' }, '*'); } catch (e) {}
+}
+function isDemo() { return /[?&]demo=1/.test(location.search); }
+function newId(prefix) {
+  return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+function loadExtra() {
+  try { const a = JSON.parse(localStorage.getItem(EXTRA_KEY) || '[]'); return Array.isArray(a) ? a : []; }
+  catch (e) { return []; }
+}
+function saveExtra() { try { localStorage.setItem(EXTRA_KEY, JSON.stringify(state.extra)); } catch (e) {} }
+/* 每颗星的大小权重（默认 1，不存就不写） */
+let weights = {};
+function loadWeights() {
+  try {
+    const o = JSON.parse(localStorage.getItem(WEIGHT_KEY) || '{}');
+    weights = (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { weights = {}; }
+}
+function saveWeights() { try { localStorage.setItem(WEIGHT_KEY, JSON.stringify(weights)); } catch (e) {} }
+function weightOf(id) {
+  const v = parseFloat(weights[id]);
+  return (isFinite(v) && v > 0) ? Math.max(0.35, Math.min(2.8, v)) : 1;
+}
+function setWeight(id, v) {
+  v = Math.max(0.4, Math.min(2.6, Math.round(v * 20) / 20));
+  weights[id] = v; saveWeights();
+}
+
+/* ---------- 世界树 + 角色分类（localStorage；演示模式独立 key） ---------- */
+function treeKey() { return isDemo() ? 'bm_relmap_tree_demo' : 'bm_relmap_tree'; }
+function metaKey() { return isDemo() ? 'bm_relmap_meta_demo' : 'bm_relmap_meta'; }
+/* 世界观概述：固定 500 字以内；角色 / 阵营描述固定不超过 300 */
+const CHAR_DESC_LIMIT = 300;
+const WORLD_DESC_LIMIT = 500;
+function descLimit() { return WORLD_DESC_LIMIT; }
+/* 玩家创建 / 修改的世界观 → 自动在「世界书 / 世界树」(kv.worldBook) 建一个同名文件夹，
+   世界概述与各阵营描述各写一条文本进去，AI 与搜索都能直接读到；玩家自己写的其它条目不动 */
+async function syncWorldBookForWorld(w) {
+  if (!w || isDemo()) return;
+  try {
+    const rec = await idbGet('kv', 'worldBook');
+    const wb = (rec && rec.value && typeof rec.value === 'object') ? rec.value : { folders: [], entries: [] };
+    if (!Array.isArray(wb.folders)) wb.folders = [];
+    if (!Array.isArray(wb.entries)) wb.entries = [];
+    let folder = wb.folders.find(f => f && f.srcWorldId === w.id);
+    if (!folder) {
+      folder = wb.folders.find(f => f && f.name === w.name && !f.srcWorldId);
+      if (folder) folder.srcWorldId = w.id;
+      else { folder = { id: 'wf' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), name: w.name, srcWorldId: w.id }; wb.folders.push(folder); }
+    } else {
+      folder.name = w.name;
+    }
+    const want = [];
+    if (w.desc) want.push({ key: w.id + ':overview', text: '【' + w.name + ' · 世界观概述】\n' + w.desc });
+    (w.camps || []).forEach(c => {
+      if (c && c.name && c.desc) want.push({ key: w.id + ':camp:' + c.id, text: '【' + w.name + ' · ' + c.name + '】\n' + c.desc });
+    });
+    /* 该世界观自动维护的旧条目先清掉（玩家在世界书里手写的条目不带 srcWorldId，原样保留） */
+    wb.entries = wb.entries.filter(e => !(e && e.srcWorldId === w.id));
+    const now = Date.now();
+    want.forEach((x, i) => {
+      const kw = (x.text.match(/[\u4e00-\u9fa5]{2,4}|[A-Za-z]{3,}/g) || []).slice(0, 16);
+      wb.entries.push({
+        id: 'wb' + (now + i).toString(36) + Math.random().toString(36).slice(2, 5),
+        type: 'text', folderId: folder.id, text: x.text, draft: false, createdAt: now,
+        srcWorldId: w.id, srcKey: x.key, autoKeywords: kw, summary: x.text.slice(0, 120)
+      });
+    });
+    await idbPut('kv', { key: 'worldBook', value: wb });
+    state.wb = buildWbIndex(wb);
+  } catch (e) {}
+}
+function loadTree() {
+  try {
+    const o = JSON.parse(localStorage.getItem(treeKey()) || 'null');
+    if (o && typeof o === 'object' && Array.isArray(o.worlds)) {
+      o.worlds.forEach(w => { if (!Array.isArray(w.camps)) w.camps = []; });
+      state.tree = o;
+    } else state.tree = { worlds: [] };
+  } catch (e) { state.tree = { worlds: [] }; }
+}
+function saveTree() { try { localStorage.setItem(treeKey(), JSON.stringify(state.tree)); } catch (e) {} }
+function loadMeta() {
+  try {
+    const o = JSON.parse(localStorage.getItem(metaKey()) || '{}');
+    state.meta = (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
+  } catch (e) { state.meta = {}; }
+}
+function saveMeta() { try { localStorage.setItem(metaKey(), JSON.stringify(state.meta)); } catch (e) {} }
+function metaOf(id) {
+  const m = state.meta[id];
+  if (!m || typeof m !== 'object') return { wid: '', cid: '', desc: '' };
+  return { wid: m.wid || '', cid: m.cid || '', desc: m.desc || '' };
+}
+function setMeta(id, patch) {
+  const cur = metaOf(id);
+  if ('wid' in patch) cur.wid = patch.wid || '';
+  if ('cid' in patch) cur.cid = patch.cid || '';
+  if ('desc' in patch) cur.desc = String(patch.desc || '').slice(0, CHAR_DESC_LIMIT);
+  if (cur.cid && !cur.wid) cur.cid = '';
+  if (!cur.wid && !cur.cid && !cur.desc) delete state.meta[id]; else state.meta[id] = cur;
+  saveMeta();
+}
+function findWorld(wid) { return state.tree.worlds.find(w => w.id === wid) || null; }
+function findWorldByName(name) {
+  const n = String(name || '').trim();
+  return state.tree.worlds.find(w => w.name === n) || null;
+}
+function worldName(wid) { const w = findWorld(wid); return w ? w.name : ''; }
+function campName(wid, cid) {
+  const w = findWorld(wid);
+  if (!w) return '';
+  const c = w.camps.find(x => x.id === cid);
+  return c ? c.name : '';
+}
+function findWorldOfCamp(cid) {
+  for (const w of state.tree.worlds) {
+    if (w.camps.some(c => c.id === cid)) return w;
+  }
+  return null;
+}
+function addWorld(name, desc, camps) {
+  const nm = String(name || '').trim().slice(0, 20);
+  if (!nm) return null;
+  const w = { id: newId('w_'), name: nm, desc: String(desc || '').trim().slice(0, descLimit()),
+    camps: (camps || []).map(c => ({ id: newId('c_'), name: String(c.name || '').trim().slice(0, 16), desc: String(c.desc || '').trim().slice(0, CHAR_DESC_LIMIT) })).filter(c => c.name) };
+  state.tree.worlds.push(w);
+  saveTree();
+  syncWorldBookForWorld(w);
+  return w;
+}
+function addCamp(wid, name, desc) {
+  const w = findWorld(wid);
+  if (!w) return null;
+  const nm = String(name || '').trim().slice(0, 16);
+  if (!nm) return null;
+  const c = { id: newId('c_'), name: nm, desc: String(desc || '').trim().slice(0, CHAR_DESC_LIMIT) };
+  w.camps.push(c);
+  saveTree();
+  syncWorldBookForWorld(w);
+  return c;
+}
+function worldChars(wid) {
+  return state.chars.concat(state.extra).filter(c => metaOf(c.id).wid === wid);
+}
+function worldCampChars(wid, cid) {
+  return worldChars(wid).filter(c => metaOf(c.id).cid === cid);
+}
+function normRel(r) { const v = (r || '').trim(); return v && v !== '无' ? v : '无'; }
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+function rawChar(id) {
+  if (id === ME) return null;
+  return state.chars.find(x => x.id === id) || state.extra.find(x => x.id === id) || null;
+}
+let _toastT = 0;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(_toastT);
+  _toastT = setTimeout(() => el.classList.remove('show'), 1700);
+}
+
+/* 组装（角色）：玩家 ↔ 角色（c.relation）、角色 ↔ 角色（c.peerRelations，单向存储） */
+function buildGraph() {
+  const chars = state.chars.map(c => ({
+    id: c.id, name: c.name || '未命名', avatar: c.avatar || '',
+    relation: normRel(c.relation), peerRelations: c.peerRelations || {}, extra: false
+  }));
+  const extra = state.extra.map(c => ({
+    id: c.id, name: c.name || '未命名', avatar: '', relation: normRel(c.relation),
+    peerRelations: c.peerRelations || {}, extra: true
+  }));
+  const all = chars.concat(extra);
+  const nodes = [state.me].concat(all);
+  const byId = new Map(all.map(c => [c.id, c]));
+  const edges = [];
+  const add = (a, b, rel) => {
+    const r = normRel(rel);
+    if (r === '无') return;
+    const key = [a, b].sort().join('|');
+    const prev = edges.find(e => e.key === key);
+    if (prev) { if (r !== prev.rel) prev.rel2 = r; return; }
+    edges.push({ key, a, b, rel: r, rel2: '' });
+  };
+  all.forEach(c => add(ME, c.id, c.relation));
+  all.forEach(c => Object.keys(c.peerRelations).forEach(pid => {
+    if (byId.has(pid) || pid === ME) add(c.id, pid, c.peerRelations[pid]);
+  }));
+  return { nodes, edges };
+}
+function charNodes() { return buildGraph().nodes; }
+
+/* 组装（世界观）：节点 = 你 + 每个世界；边 = 两个世界的角色之间真实存在的关系汇总 */
+function buildWorldGraph() {
+  const worlds = state.tree.worlds;
+  const chars = state.chars.concat(state.extra);
+  const cw = new Map(); // charId -> wid
+  chars.forEach(c => {
+    const m = metaOf(c.id);
+    if (m.wid && worlds.some(w => w.id === m.wid)) cw.set(c.id, m.wid);
+  });
+  const nodes = [state.me].concat(worlds.map(w => ({
+    id: 'W:' + w.id, wid: w.id, isWorld: true,
+    name: w.name || '未命名世界', avatar: '', relation: '', peerRelations: {}, extra: false,
+    members: chars.filter(c => cw.get(c.id) === w.id).length,
+    campCount: w.camps.length
+  })));
+  const charEdges = buildGraph().edges;
+  const agg = new Map();
+  charEdges.forEach(e => {
+    if (e.a === ME || e.b === ME) return;
+    const wa = cw.get(e.a), wb = cw.get(e.b);
+    if (!wa || !wb || wa === wb) return;
+    const key = [wa, wb].sort().join('|');
+    if (!agg.has(key)) agg.set(key, { key: key, wa: wa, wb: wb, count: 0, rels: {} });
+    const o = agg.get(key);
+    o.count++;
+    [e.rel, e.rel2].filter(Boolean).forEach(r => { o.rels[r] = (o.rels[r] || 0) + 1; });
+  });
+  const edges = [];
+  agg.forEach(o => {
+    const sorted = Object.entries(o.rels).sort((x, y) => y[1] - x[1]);
+    const rel = sorted[0] ? sorted[0][0] : '朋友';
+    const rel2 = (sorted[1] && sorted[1][0] !== rel) ? sorted[1][0] : '';
+    edges.push({
+      key: o.key, a: 'W:' + o.wa, b: 'W:' + o.wb, rel: rel, rel2: rel2, count: o.count,
+      label: rel + (rel2 ? ' / ' + rel2 : '') + ' · ' + o.count + ' 条'
+    });
+  });
+  return { nodes: nodes, edges: edges };
+}
+function currentGraph() { return state.wmode ? buildWorldGraph() : buildGraph(); }
+
+/* ============================================================
+   星等：按聊天消息量决定星的大小与明暗，可逐颗乘权重
+   ============================================================ */
+function chatT(id) {
+  const n = state.nodes.find(x => x.id === id);
+  if (n && (n.extra || n.isWorld)) return 0.3;
+  if (!state.chatMax) return 0.5;
+  const c = (state.counts && state.counts[id]) || 0;
+  if (!c) return 0;
+  return Math.sqrt(c / state.chatMax);
+}
+function baseStarRadius(n) {
+  if (n.isWorld) return Math.max(14, Math.min(26, 13 + (n.members || 0) * 1.1));
+  if (n.id === ME) return 20;
+  const t = chatT(n.id);
+  const base = 6.4 + 17.6 * Math.pow(t, 1.08);
+  return Math.max(4.2, Math.min(44, base * weightOf(n.id)));
+}
+function starRadius(n) { return baseStarRadius(n) * layoutR; }
+/* 按「当前屏幕 + 当前星云范围」算视觉缩放：
+   目标 = 最大星半径约占屏幕短边的 5.8%，这样手机、平板、电脑上的星与间距观感一致 */
+function computeLayoutR() {
+  const { w, h } = stageSize();
+  const ns = state.nodes || [];
+  if (!ns.length || w < 40 || h < 40) { layoutR = 1; return 1; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  ns.forEach(n => {
+    const x = n.px != null ? n.px : (n.x || 0), y = n.py != null ? n.py : (n.y || 0);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+    y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  });
+  const bw = Math.max(180, x1 - x0), bh = Math.max(220, y1 - y0);
+  const padX = 34, padTop = 32, padBot = 54;
+  const kRaw = Math.min(
+    (w - padX * 2) * 1000 / (w * bw),
+    (h - padTop - padBot) * 1000 / (w * bh)
+  );
+  const ppx = Math.max(0.05, w * Math.min(CAM_MAX, Math.max(0.15, kRaw)) / 1000);
+  const S = Math.min(w, h);
+  /* 大屏 / 宽屏不再把星放得巨大：短边 5.8% 封顶 26px（手机约 22.6px 不变，平板/PC 由 52px 降到 26px），星与星之间更松快 */
+  const targetMaxPx = Math.max(9, Math.min(26, S * 0.058));
+  const nomMax = state.wmode ? 26 : 44;
+  layoutR = Math.max(0.3, Math.min(4.5, targetMaxPx / (nomMax * ppx)));
+  return layoutR;
+}
+function starAlpha(n) {
+  if (n.isWorld || n.id === ME) return 1;
+  if (n.extra) return 0.90;
+  const t = chatT(n.id);
+  /* 常规星 0.80 起：只靠星体本身亮度分层，不动光圈 */
+  return 0.80 + 0.20 * Math.pow(t, 0.8);
+}
+
+/* ============================================================
+   布局
+   - 角色图：玩家居中，角色按「与玩家的关系」松散成簇、散布在整个宇宙里
+   - 世界观图：各世界松散地围成一圈
+   ============================================================ */
+function relaxNodes(others, minD, padX, padY) {
+  for (let it = 0; it < 180; it++) {
+    for (let i = 0; i < others.length; i++) {
+      const a = others[i];
+      for (let j = i + 1; j < others.length; j++) {
+        const b = others[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d = Math.hypot(dx, dy) || 0.01;
+        if (d < minD) {
+          const p = (minD - d) / d * 0.5;
+          a.x -= dx * p; a.y -= dy * p; b.x += dx * p; b.y += dy * p;
+        }
+      }
+      const dc = Math.hypot(a.x, a.y) || 0.01;
+      if (dc < 225) { a.x = a.x / dc * 225; a.y = a.y / dc * 225; }
+      a.x = Math.max(-WORLD.xMax + padX, Math.min(WORLD.xMax - padX, a.x));
+      a.y = Math.max(-WORLD.yMax + padY, Math.min(WORLD.yMax - padY, a.y));
+    }
+  }
+}
+function layout() {
+  const g = currentGraph();
+  state.nodes = g.nodes; state.edges = g.edges;
+  const others = g.nodes.filter(n => n.id !== ME);
+  state.me.x = 0; state.me.y = 0;
+  if (state.wmode) {
+    const rnd = mulberry(hashSeed('relstar-worlds'));
+    const baseA = -Math.PI / 2 + rnd() * Math.PI * 2;
+    const cnt = others.length || 1;
+    const EW = layoutExtent();
+    others.forEach((n, i) => {
+      const a = baseA + (i / cnt) * Math.PI * 2 + (rnd() - .5) * 0.4;
+      const rr = (cnt === 1 ? 0.15 : 0.5) + rnd() * 0.3;
+      n.x = Math.cos(a) * Math.max(300, EW.rx - 50) * rr;
+      n.y = Math.sin(a) * Math.max(300, EW.ry - 80) * rr;
+    });
+    relaxNodes(others, 200, 120, 160);
+    return;
+  }
+  /* 角色星均匀铺满整块星域（蓝噪声最佳候选：不抱团、不甩出孤星），不再按关系组硬挤成几坨 */
+  const E = layoutExtent();
+  const rx = E.rx, ry = E.ry;
+  const rnd = mulberry(hashSeed('relstar-even-20261215'));
+  const placed = [];
+  others.forEach(() => {
+    let best = null, bestD = -1;
+    for (let k = 0; k < 48; k++) {
+      const x = (rnd() * 2 - 1) * rx, y = (rnd() * 2 - 1) * ry;
+      if (Math.hypot(x, y) < 205) continue;          // 给中心「你」留出呼吸区
+      let md = placed.length ? 1e12 : 200 + rnd() * 60;
+      for (const p of placed) {
+        const d = Math.hypot(p.x - x, p.y - y);
+        if (d < md) md = d;
+      }
+      if (md > bestD) { bestD = md; best = { x: x, y: y }; }
+    }
+    if (!best) best = { x: rx * 0.55, y: ry * 0.55 };
+    placed.push(best);
+  });
+  others.forEach((n, i) => { n.x = placed[i].x; n.y = placed[i].y; });
+  relaxNodes(others, 220, 105, 140);
+}
+/* 改完关系后重建图，但保留每颗星当前的位置与漂浮速度（不跳） */
+function rebuildKeepingPositions() {
+  const old = new Map();
+  state.nodes.forEach(n => old.set(n.id, n));
+  const g = currentGraph();
+  g.nodes.forEach(n => {
+    const o = old.get(n.id);
+    if (o && o.px != null) {
+      n.px = o.px; n.py = o.py; n.vx = o.vx; n.vy = o.vy;
+      n.ph1 = o.ph1; n.ph2 = o.ph2; n.w1 = o.w1; n.w2 = o.w2; n.ax = o.ax; n.ay = o.ay;
+      n.x = o.x; n.y = o.y;
+    } else { n.x = 0; n.y = 0; n.px = 0; n.py = 0; }
+  });
+  state.nodes = g.nodes; state.edges = g.edges;
+  buildStar(); renderMap(); updateSub(); renderPop();
+}
+
+/* ============================================================
+   搜索 / 筛选：角色名 / 世界观 / 阵营 / 描述 / 角色设定 / 世界书关键词
+   ============================================================ */
+function buildWbIndex(wb) {
+  const folders = (wb && Array.isArray(wb.folders)) ? wb.folders : [];
+  const entries = (wb && Array.isArray(wb.entries)) ? wb.entries : [];
+  const out = [];
+  entries.forEach(e => {
+    if (!e || e.draft) return;
+    const parts = [];
+    ['title', 'text', 'ocr', 'summary'].forEach(k => { if (typeof e[k] === 'string' && e[k]) parts.push(e[k]); });
+    ['keywords', 'aiKeywords', 'autoKeywords'].forEach(k => {
+      if (Array.isArray(e[k])) parts.push(e[k].join(' '));
+      else if (typeof e[k] === 'string') parts.push(e[k]);
+    });
+    let blob = parts.join(' ').toLowerCase();
+    if (!blob) return;
+    blob = blob.slice(0, 12000);
+    const f = folders.find(x => x.id === e.folderId);
+    const entExp = e.allowAll !== undefined || (Array.isArray(e.allowCharIds) && e.allowCharIds.length > 0);
+    const fldExp = f && (f.allowAll !== undefined || (Array.isArray(f.allowCharIds) && f.allowCharIds.length > 0));
+    const ids = new Set();
+    let allowAll = false;
+    if (entExp) { allowAll = e.allowAll === true; (e.allowCharIds || []).forEach(x => ids.add(x)); }
+    else if (fldExp) { allowAll = f.allowAll === true; (f.allowCharIds || []).forEach(x => ids.add(x)); }
+    const mentioned = new Set();
+    state.chars.concat(state.extra).forEach(c => {
+      if (!c || !c.name) return;
+      if (allowAll) ids.add(c.id);
+      else if (blob.includes(String(c.name).toLowerCase())) mentioned.add(c.id);
+    });
+    out.push({ blob: blob, ids: ids, mentioned: mentioned });
+  });
+  return out;
+}
+function strOf(v) {
+  if (v == null) return '';
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v); } catch (e) { return ''; }
+}
+function charMatches(c, q) {
+  if (!c) return false;
+  if ((c.name || '').toLowerCase().includes(q)) return true;
+  const m = metaOf(c.id);
+  const w = m.wid ? findWorld(m.wid) : null;
+  if (w && ((w.name || '').toLowerCase().includes(q) || (w.desc || '').toLowerCase().includes(q))) return true;
+  if (w && m.cid) {
+    const cp = w.camps.find(x => x.id === m.cid);
+    if (cp && ((cp.name || '').toLowerCase().includes(q) || (cp.desc || '').toLowerCase().includes(q))) return true;
+  }
+  if ((m.desc || '').toLowerCase().includes(q)) return true;
+  for (const f of ['bio', 'sign', 'worldBook', 'worldSetting', 'settingText']) {
+    const v = c[f];
+    if (v && strOf(v).toLowerCase().includes(q)) return true;
+  }
+  for (const e of state.wb) {
+    if (e.blob.includes(q) && (e.ids.has(c.id) || e.mentioned.has(c.id))) return true;
+  }
+  return false;
+}
+function nodeMatches(n, q) {
+  if (n.id === ME) return false;
+  if (n.isWorld) {
+    const w = findWorld(n.wid);
+    if (!w) return false;
+    if ((w.name || '').toLowerCase().includes(q)) return true;
+    if ((w.desc || '').toLowerCase().includes(q)) return true;
+    for (const cp of w.camps) {
+      if (((cp.name || '') + ' ' + (cp.desc || '')).toLowerCase().includes(q)) return true;
+    }
+    return worldChars(w.id).some(c => charMatches(c, q));
+  }
+  return charMatches(rawChar(n.id), q);
+}
+function queryFilter() {
+  if (state.groupSel) return state.groupSel;
+  const q = (state.query || '').trim().toLowerCase();
+  if (!q) return null;
+  const ids = new Set();
+  state.nodes.forEach(n => { if (nodeMatches(n, q)) ids.add(n.id); });
+  return { ids: ids, label: state.query.trim() };
+}
+
+/* ============================================================
+   星图：漂浮的星野 + 明灭星点 + 四芒星角色 + 细线关系
+   ============================================================ */
+function neighborsOf(id) {
+  const set = new Set([id]);
+  state.edges.forEach(e => {
+    if (e.a === id) set.add(e.b);
+    if (e.b === id) set.add(e.a);
+  });
+  return set;
+}
+/* 四芒星 path（尖端细、腰身窄） */
+function starPath(r) {
+  const k = r * 0.26;
+  return 'M0,' + (-r) + ' L' + k + ',' + (-k) + ' L' + r + ',0 L' + k + ',' + k +
+         ' L0,' + r + ' L' + (-k) + ',' + k + ' L' + (-r) + ',0 L' + (-k) + ',' + (-k) + ' Z';
+}
+/* ============================================================
+   宇宙深空背景（纯 canvas 代码绘制，无图片、离线可用）
+   参考「斜贯画面的旋涡星系」：深蓝黑天幕 + 斜向银河星雾 + 中央暖核
+   + 弯曲暗尘带 + 蓝白/淡金星点 + 少量十字星芒亮星；只在启动与窗口尺寸变化时画一次，
+   上层 #bg-svg 的动态星野照常叠在最上面。
+   ============================================================ */
+function drawSpaceBg() {
+  const host = document.getElementById('space');
+  if (!host) return;
+  const cv = document.getElementById('space-cv');
+  if (!cv) return;
+  const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+  let W = Math.max(300, Math.round(vw * dpr)), H = Math.max(300, Math.round(vh * dpr));
+  const cap = 1500 / Math.max(W, H);          // 限制像素量，照顾手机生成耗时与内存
+  if (cap < 1) { W = Math.round(W * cap); H = Math.round(H * cap); }
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+
+  let seed = 20261215;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+
+  /* 1. 天幕底色：中心略偏深蓝，四角沉到近黑 */
+  ctx.fillStyle = '#03040a';
+  ctx.fillRect(0, 0, W, H);
+  const g0 = ctx.createRadialGradient(W * .5, H * .46, 0, W * .5, H * .46, Math.hypot(W, H) * .62);
+  g0.addColorStop(0, '#0a1024'); g0.addColorStop(.55, '#050711'); g0.addColorStop(1, '#020308');
+  ctx.fillStyle = g0; ctx.fillRect(0, 0, W, H);
+
+  /* 星系带局部坐标系：u 沿长轴贯穿画面，v 为垂直方向（带越靠中心越宽越亮） */
+  const ang = -0.62;
+  const cx = W * .50, cy = H * .46;
+  const ux = Math.cos(ang), uy = Math.sin(ang), vx = -uy, vy = ux;
+  const L = Math.hypot(W, H) * .58, T = Math.min(W, H) * .26;
+  const P = (u, v) => [cx + ux * u + vx * v, cy + uy * u + vy * v];
+
+  /* 2. 星带星雾：沿长轴撒低透明度蓝白/暖白柔光团（lighter 叠加） */
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  const palette = ['104,140,214', '132,163,226', '176,198,238', '214,224,242', '255,232,198'];
+  for (let i = 0; i < 180; i++) {
+    const t = rnd() * 2 - 1;
+    const u = t * L * 1.06;
+    const v = gauss() * T * (0.30 + 0.44 * (1 - Math.abs(t)));
+    const r = Math.max(18, Math.min(W, H) * (0.045 + rnd() * 0.14) * (1.15 - 0.35 * Math.abs(t)));
+    const c = palette[Math.floor(rnd() * palette.length)];
+    const a = (0.038 + rnd() * 0.062) * (0.62 + 0.62 * (1 - Math.abs(t)));
+    const [x, y] = P(u, v);
+    const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(' + c + ',' + a.toFixed(3) + ')');
+    gr.addColorStop(.55, 'rgba(' + c + ',' + (a * .38).toFixed(3) + ')');
+    gr.addColorStop(1, 'rgba(' + c + ',0)');
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  /* 中央暖核：淡金白柔光，亮而不刺 */
+  {
+    const [x, y] = P(0, 0);
+    const r = Math.min(W, H) * .36;
+    const gr = ctx.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, 'rgba(255,236,206,.20)');
+    gr.addColorStop(.28, 'rgba(240,224,204,.10)');
+    gr.addColorStop(.62, 'rgba(160,178,224,.045)');
+    gr.addColorStop(1, 'rgba(120,140,200,0)');
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+
+  /* 3. 暗尘带：几条弯曲的暗缝压过星带，把亮雾切开；大半径低透明重叠铺成连续烟带，不留圆斑 */
+  ctx.save();
+  for (let k = 0; k < 3; k++) {
+    const off = (k - 1) * T * (0.36 + rnd() * 0.08);
+    const thick = T * (0.34 + rnd() * 0.12);
+    for (let s = 0; s < 42; s++) {
+      const t = (s / 41) * 2 - 1;
+      const bend = Math.sin(t * 2.4 + k * 1.9) * T * 0.17 + Math.sin(t * 4.7 + k * 1.3) * T * 0.06;
+      const [x, y] = P(t * L, off + bend);
+      const rr = thick * (0.82 + 0.26 * Math.sin(s * 0.42 + k * 1.7));
+      const edge = 1 - Math.pow(Math.abs(t), 3);          // 两端渐隐
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, rr);
+      gr.addColorStop(0, 'rgba(3,4,10,' + (0.085 * edge).toFixed(3) + ')');
+      gr.addColorStop(.55, 'rgba(3,4,10,' + (0.045 * edge).toFixed(3) + ')');
+      gr.addColorStop(1, 'rgba(3,4,10,0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  /* 4. 星点：带内密集蓝白微粒 + 外围稀疏星 + 暖金/蓝白亮星带十字星芒 */
+  const dot = (x, y, r, col, a) => {
+    if (a <= 0.01) return;
+    ctx.fillStyle = 'rgba(' + col + ',' + a.toFixed(3) + ')';
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  };
+  const areaK = Math.min(1.4, Math.max(0.75, (W * H) / (390 * 844)));
+  /* 4a 星带内密集细星 */
+  const nBand = Math.round(1850 * Math.min(1.35, areaK));
+  for (let i = 0; i < nBand; i++) {
+    const t = Math.max(-1, Math.min(1, gauss() * 0.62));
+    const [x, y] = P(t * L * 1.04, gauss() * T * (0.24 + 0.34 * (1 - Math.abs(t))));
+    if (x < -4 || x > W + 4 || y < -4 || y > H + 4) continue;
+    const r = 0.35 + rnd() * rnd() * 1.25;
+    const rv = rnd();
+    const col = rv < .32 ? '182,206,255' : (rv < .58 ? '236,240,252' : '255,232,190');
+    dot(x, y, r, col, (0.30 + rnd() * 0.58) * (0.88 - 0.32 * Math.abs(t)));
+  }
+  /* 4b 天幕外围稀疏星 */
+  const nFar = Math.round(420 * areaK);
+  for (let i = 0; i < nFar; i++) {
+    const rv = rnd();
+    const col = rv < .3 ? '178,202,250' : (rv < .6 ? '255,236,204' : '238,240,248');
+    dot(rnd() * W, rnd() * H, 0.3 + rnd() * 0.8, col, 0.18 + rnd() * 0.5);
+  }
+  /* 4c 带内稍亮的星（小光晕，不抢眼） */
+  for (let i = 0; i < 46; i++) {
+    const [x, y] = P(Math.max(-.95, Math.min(.95, gauss() * .5)) * L, gauss() * T * .34);
+    if (x < 6 || x > W - 6 || y < 6 || y > H - 6) continue;
+    const r = 1.1 + rnd() * 1.2;
+    const col = rnd() < .55 ? '255,228,186' : '206,224,255';
+    const gr = ctx.createRadialGradient(x, y, 0, x, y, r * 4.2);
+    gr.addColorStop(0, 'rgba(' + col + ',.72)'); gr.addColorStop(.35, 'rgba(' + col + ',.22)'); gr.addColorStop(1, 'rgba(' + col + ',0)');
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, r * 4.2, 0, Math.PI * 2); ctx.fill();
+    dot(x, y, r * .8, '255,246,228', .9);
+  }
+  /* 4d 少量十字星芒亮星（暖金为主，少数蓝白） */
+  for (let i = 0; i < 26; i++) {
+    const t = rnd() * 2 - 1, inBand = i < 16;
+    const [x, y] = P(t * L * .95, inBand ? gauss() * T * .36 : gauss() * T * 1.6);
+    if (x < 10 || x > W - 10 || y < 10 || y > H - 10) continue;
+    const r = 1.25 + rnd() * 1.5;
+    const rgb = rnd() < .68 ? '255,224,168' : '208,226,255';
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, r * 6.5);
+    halo.addColorStop(0, 'rgba(' + rgb + ',.62)');
+    halo.addColorStop(.3, 'rgba(' + rgb + ',.18)');
+    halo.addColorStop(1, 'rgba(' + rgb + ',0)');
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(x, y, r * 6.5, 0, Math.PI * 2); ctx.fill();
+    const len = r * (3.2 + rnd() * 2.8);
+    ctx.strokeStyle = 'rgba(' + rgb + ',.42)';
+    ctx.lineWidth = Math.max(.6, r * .32); ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x - len, y); ctx.lineTo(x + len, y);
+    ctx.moveTo(x, y - len * .82); ctx.lineTo(x, y + len * .82);
+    ctx.stroke();
+    dot(x, y, r, '255,248,232', .95);
+  }
+  /* 5. 整体薄暗纱：再压一档，保证上层角色星、连线与 12px 名字对比度 */
+  ctx.fillStyle = 'rgba(4,4,10,.20)';
+  ctx.fillRect(0, 0, W, H);
+}
+
+/* 背景星野：只画一次。三层视差漂移 + 明灭，不随选中重绘。
+   铺得比世界大一圈；星点数量刻意收少，留出大片漆黑的"空"，做出宇宙的浩瀚感。 */
+function renderBg() {
+  const svg = document.getElementById('bg-svg');
+  if (!svg) return;
+  const BGX = Math.max(WORLD.xMax * 1.75, 1150);
+  const BGY = Math.max(WORLD.yMax * 1.6, 1500);
+  let seed = 20261215;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; };
+  const dot = (x, y, r, o) => '<circle cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + r.toFixed(2) +
+    '" fill="#e9e3d4" opacity="' + o.toFixed(2) + '"/>';
+
+  let far = '';
+  for (let i = 0; i < 320; i++) {
+    far += dot((rnd() - .5) * 2 * BGX, (rnd() - .5) * 2 * BGY, 0.28 + rnd() * 0.58, 0.12 + rnd() * 0.30);
+  }
+  let mid = '';
+  for (let i = 0; i < 120; i++) {
+    const x = (rnd() - .5) * 2 * BGX, y = (rnd() - .5) * 2 * BGY, r = 0.55 + rnd() * 1.05;
+    if (i % 3 === 0) {
+      mid += '<circle class="' + (i % 6 === 0 ? 'tw2' : 'tw1') + '" cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+        '" r="' + r.toFixed(2) + '" fill="#f3eee0" style="--o:' + (0.5 + rnd() * 0.45).toFixed(2) +
+        ';animation-duration:' + (3 + rnd() * 4.5).toFixed(1) + 's;animation-delay:-' + (rnd() * 5).toFixed(1) + 's"/>';
+    } else {
+      mid += dot(x, y, r, 0.26 + rnd() * 0.36);
+    }
+  }
+  let near = '';
+  for (let i = 0; i < 15; i++) {
+    const x = (rnd() - .5) * 2 * BGX, y = (rnd() - .5) * 2 * BGY, L = 3.6 + rnd() * 7.4, s = 1.15 + rnd() * 1.4;
+    const X = x.toFixed(1), Y = y.toFixed(1);
+    near += '<g class="rays" stroke="#ece5d3" stroke-width=".55" stroke-linecap="round" style="animation-duration:' +
+      (3.8 + rnd() * 4.6).toFixed(1) + 's;animation-delay:-' + (rnd() * 4).toFixed(1) + 's">' +
+      '<circle cx="' + X + '" cy="' + Y + '" r="' + (L * 1.35).toFixed(1) + '" fill="#ece5d3" opacity=".08" stroke="none"/>' +
+      '<line x1="' + (x - L).toFixed(1) + '" y1="' + Y + '" x2="' + (x + L).toFixed(1) + '" y2="' + Y + '"/>' +
+      '<line x1="' + X + '" y1="' + (y - L).toFixed(1) + '" x2="' + X + '" y2="' + (y + L).toFixed(1) + '"/>' +
+      '<path d="M0,' + (-s * 3).toFixed(1) + ' L' + s.toFixed(1) + ',' + (-s).toFixed(1) + ' L' + (s * 3).toFixed(1) +
+        ',0 L' + s.toFixed(1) + ',' + s.toFixed(1) + ' L0,' + (s * 3).toFixed(1) + ' L' + (-s).toFixed(1) + ',' + s.toFixed(1) +
+        ' L' + (-s * 3).toFixed(1) + ',0 L' + (-s).toFixed(1) + ',' + (-s).toFixed(1) +
+        'Z" fill="#fdfaf1" stroke="none" transform="translate(' + X + ',' + Y + ')"/></g>';
+  }
+
+  svg.innerHTML =
+    '<g class="drift" style="animation-duration:260s">' + far + '</g>' +
+    '<g class="drift rev" style="animation-duration:175s;animation-delay:-40s">' + mid + '</g>' +
+    '<g class="drift" style="animation-duration:110s;animation-delay:-16s">' + near + '</g>';
+}
+
+/* ============================================================
+   视角：世界坐标 viewBox + 平移 / 双指缩放 / 滚轮
+   ============================================================ */
+/* 星网无边界：镜头不设世界边框，可一直拖 / 缩到任意位置；迷路了点左下「全览」或重新点星回来 */
+function clampCamTo(c) { return c; }
+function clampCam() {}
+function applyView() {
+  const ss = document.getElementById('star-svg'), bs = document.getElementById('bg-svg');
+  const hw = 500 / cam.k, hh = VB.baseHalf / cam.k;
+  if (ss) ss.setAttribute('viewBox',
+    (cam.x - hw).toFixed(2) + ' ' + (cam.y - hh).toFixed(2) + ' ' + (2 * hw).toFixed(2) + ' ' + (2 * hh).toFixed(2));
+  const kb = 1 + (cam.k - 1) * 0.45;
+  const bw = 500 / kb, bh = VB.baseHalf / kb;
+  if (bs) bs.setAttribute('viewBox',
+    (cam.x * 0.45 - bw).toFixed(2) + ' ' + (cam.y * 0.45 - bh).toFixed(2) + ' ' + (2 * bw).toFixed(2) + ' ' + (2 * bh).toFixed(2));
+  const rb = document.getElementById('cam-reset');
+  if (rb) {
+    const away = Math.abs(cam.k - fitCam.k) > 0.03 || Math.abs(cam.x - fitCam.x) > 16 || Math.abs(cam.y - fitCam.y) > 16;
+    rb.classList.toggle('show', away);
+  }
+  syncStarText();
+}
+/* 星下文字恒为「屏幕可读字号」：手机小屏 / 缩小看全图都不会把名字缩成蚂蚁字。
+   按当前 cam.k 与舞台宽度把目标屏幕像素（名字 12px、标签 9.6px、关系 10px）换算回 viewBox 单位，
+   同时按字号重排名字 / 标签的基线位置，避免放大字号后压到下一行。 */
+function syncStarText() {
+  const st = document.getElementById('stage');
+  const w = (st && st.clientWidth) || 390;
+  const u = 1000 / Math.max(0.05, cam.k * Math.max(120, w));   // 1 屏幕像素 = u 个 viewBox 单位
+  const nameFs = 12 * u, tagFs = 9.6 * u, relFs = 10 * u;
+  const ss = document.getElementById('star-svg');
+  if (ss) {
+    ss.style.setProperty('--node-name-fs', nameFs.toFixed(1) + 'px');
+    ss.style.setProperty('--node-tag-fs', tagFs.toFixed(1) + 'px');
+    ss.style.setProperty('--rel-fs', relFs.toFixed(1) + 'px');
+    ss.style.setProperty('--node-name-stroke', (2.4 * u).toFixed(1) + 'px');
+    ss.style.setProperty('--node-tag-stroke', (1.9 * u).toFixed(1) + 'px');
+  }
+  const list = (starView && starView.nodes) || [];
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i], n = o.n;
+    if (!o._nEl || !o._nEl.isConnected) o._nEl = o.g.querySelector('.node-name');
+    if (!o._tEl || !o._tEl.isConnected) o._tEl = o.g.querySelector('.node-tag');
+    const r = o.r || 20;
+    const isMe = n.id === ME;
+    const yN = r + (isMe ? 7 : 6) * u + nameFs * 0.82;
+    if (o._nEl) o._nEl.setAttribute('y', yN.toFixed(1));
+    if (o._tEl) o._tEl.setAttribute('y', (yN + 3.4 * u + tagFs * 0.82).toFixed(1));
+  }
+}
+function fitView() {
+  const st = document.getElementById('stage');
+  const w = st.clientWidth || 390, h = st.clientHeight || 844;
+  VB.baseHalf = 500 * (h / Math.max(1, w));
+  /* 星海按画幅拉成与屏幕同比例：竖屏高瘦、宽屏横展，不再把星全挤在中间一条带里 */
+  const E = layoutExtent(w, h);
+  WORLD.xMax = E.rx + 180;
+  WORLD.yMax = E.ry + 220;
+  clampCam(); applyView();
+}
+/* 不同画幅的星域半宽 / 半高（保持等面积，按屏幕纵横比伸缩）：
+   手机竖屏 390×844 → 500×1126；iPad 竖 768×1024 → 637×884；iPad 横 1024×768 → 849×663；
+   PC 1440×900 → 930×605；超宽 2560×1080 → 1132×498 */
+function layoutExtent(w, h) {
+  const W = w || (stageSize().w) || 390, H = h || (stageSize().h) || 844;
+  const a0 = 390 / 844;
+  const a = Math.max(0.34, Math.min(3.4, W / Math.max(1, H)));
+  const rx = 500 * Math.sqrt(a / a0), ry = 1126 * Math.sqrt(a0 / a);
+  return { rx: Math.max(380, Math.min(1380, rx)), ry: Math.max(400, Math.min(1520, ry)) };
+}
+/* 取消选中飞行：撤掉临时旋转变形 */
+function cancelFly() {
+  flyState = null;
+  const ss = document.getElementById('star-svg'), bs = document.getElementById('bg-svg');
+  if (ss && ss.style.transform) ss.style.transform = '';
+  if (bs && bs.style.transform) bs.style.transform = '';
+}
+/* 点星：镜头完全不动（cam.x / cam.y / cam.k 不变），让「整片星盘」绕舞台正中旋转 + 被点星沿螺旋星轨收拢到正中：
+   - 全图所有星按各自半径带一点差速绕中心旋转（内圈略快、外圈略慢）→ 有纵深视差；
+   - 被点星不自转，只沿星轨放大一点再落回，身后撒一点星尘；
+   - 旋转时背景星野反向轻轻摆动，到位后把旋转结果落回各星的基准位置，后续漂浮无缝接上。 */
+function flyToStar(id, opts) {
+  if (state.view !== 'star') return;
+  const o = starView.nodes && starView.nodes.find(x => x.n.id === id);
+  const n = (o && o.n) || state.nodes.find(x => x.id === id);
+  if (!n) return;
+  cancelFly();
+  pinnedStar = null;
+  const ox = (n.x != null ? n.x : (n.px || 0)) - cam.x;
+  const oy = (n.y != null ? n.y : (n.py || 0)) - cam.y;
+  const R0 = Math.hypot(ox, oy);
+  const dir = Math.random() < 0.5 ? -1 : 1;
+  /* 整盘转角：距离越远转得越多，但始终单向、角度适中（约 32°~70°） */
+  const sweep = dir * (0.56 + Math.min(1, R0 / 520) * 0.52 + Math.random() * 0.16);
+  const dur = Math.max(640, Math.min(980, 680 + Math.min(300, R0 * 0.34)));
+  /* 旧的中心星（上一颗选中的 / 之前挤在中心的）在旋转里 r≈0 转不出来，会与新选中星叠在正中。
+     记下所有离中心太近的非目标星：飞行途中让它们沿均分好的方向「快速弹出」到中心外面，
+     落位时自然错开，绝不堆成一团。 */
+  const eject = {};
+  const tR = (starView.nodes.find(o => o.n.id === id) || {}).r || 20;
+  const near = [];
+  (starView.nodes || []).forEach(o => {
+    const m = o.n;
+    if (m.id === id) return;
+    const rx = (m.px != null ? m.px : m.x || 0) - cam.x;
+    const ry = (m.py != null ? m.py : m.y || 0) - cam.y;
+    const r = Math.hypot(rx, ry);
+    const safe = (o.r + tR) * 1.22 + 48 * layoutR;
+    if (r < safe) near.push({ n: m, r: r, safe: safe });
+  });
+  if (near.length) {
+    const base = Math.random() * Math.PI * 2;
+    /* 按当前方位排序后再均分角度，飞出路线彼此不交叉 */
+    near.sort((a, b) => Math.atan2(a.n.py - cam.y, a.n.px - cam.x) - Math.atan2(b.n.py - cam.y, b.n.px - cam.x));
+    near.forEach((it, k) => {
+      const ang = base + (k / near.length) * Math.PI * 2 + (Math.random() - .5) * 0.36;
+      /* 不只挪到安全距离，而是直接甩回外围星带（屏幕约 100~160px 外），从中心到外沿一条弧线快速飘走 */
+      eject[it.n.id] = { ang: ang, R: Math.max(it.safe - it.r, 430 + Math.random() * 240) };
+    });
+  }
+  flyState = { id: id, sweep: sweep, t0: performance.now(), dur: dur, trail: 0, eject: eject };
+}
+/* 每帧推进选中飞行（由 startStarLoop 在 stepStars 之后驱动；镜头不动，只动星） */
+function stepFly(now) {
+  if (!flyState) return;
+  const f = flyState;
+  const list = starView.nodes || [];
+  const to = list.find(o => o.n.id === f.id);
+  const nT = state.nodes.find(x => x.id === f.id);
+  if (!to || !nT) { cancelFly(); return; }
+  const raw = Math.min(1, (now - f.t0) / f.dur);
+  /* smootherstep：起步与收尾速度都为 0，全程无顿挫 */
+  const p = raw * raw * raw * (raw * (raw * 6 - 15) + 10);
+  const cx = cam.x, cy = cam.y;
+  let maxR = 1;
+  for (let i = 0; i < list.length; i++) {
+    const n = list[i].n;
+    const r = Math.hypot((n.px || 0) - cx, (n.py || 0) - cy);
+    if (r > maxR) maxR = r;
+  }
+  const commit = raw >= 1;
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i], n = o.n;
+    const relx = (n.px || 0) - cx, rely = (n.py || 0) - cy;
+    const offx = n.x - n.px, offy = n.y - n.py;
+    const r = Math.hypot(relx, rely);
+    if (n.id === f.id) {
+      /* 被点中的星：整盘转角 * p，同时半径收拢到 0（螺旋进正中）；不自转，只轻微放大再落回 */
+      const ang = f.sweep * p;
+      const cs = Math.cos(ang), sn = Math.sin(ang);
+      const rr = 1 - p;
+      n.x = cx + (relx * cs - rely * sn) * rr + offx * rr;
+      n.y = cy + (relx * sn + rely * cs) * rr + offy * rr;
+      n._fs = 1 + 0.16 * Math.sin(Math.PI * p);
+    } else {
+      /* 其余星：随星盘一起绕中心旋转；内圈略快、外圈略慢（差速 → 纵深视差），并随转幅轻轻呼吸缩放 */
+      const dep = 0.78 + 0.22 * (1 - Math.min(1, r / maxR));
+      const ang = f.sweep * p * dep;
+      const cs = Math.cos(ang), sn = Math.sin(ang);
+      let ex = 0, ey = 0;
+      const ej = f.eject && f.eject[n.id];
+      if (ej) {
+        /* 原先挤在中心的星：沿自己的方向快速弹出去（先快后缓），不能留在那里跟新星叠罗汉 */
+        const q = 1 - Math.pow(1 - p, 2.4);
+        ex = Math.cos(ej.ang) * ej.R * q;
+        ey = Math.sin(ej.ang) * ej.R * q;
+      }
+      n.x = cx + (relx * cs - rely * sn) + offx + ex;
+      n.y = cy + (relx * sn + rely * cs) + offy + ey;
+      n._fs = 1 + 0.06 * Math.sin(Math.PI * p) * (0.45 + 0.55 * (r / maxR));
+    }
+  }
+  /* 写回每颗星的位移 / 缩放；连线端点同步跟到转过来的星上（星体不自转） */
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i], n = o.n;
+    let tr = 'translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')';
+    if (n._fs && Math.abs(n._fs - 1) > 0.002) tr += ' scale(' + n._fs.toFixed(3) + ')';
+    o.g.setAttribute('transform', tr);
+  }
+  const filt = queryFilter();
+  if (state.sel || filt) {
+    starView.edges.forEach(o => {
+      if (!o.vis) return;
+      const A = state.nodes.find(n => n.id === o.e.a), Bn = state.nodes.find(n => n.id === o.e.b);
+      if (!A || !Bn) return;
+      o.line.setAttribute('x1', A.x.toFixed(1)); o.line.setAttribute('y1', A.y.toFixed(1));
+      o.line.setAttribute('x2', Bn.x.toFixed(1)); o.line.setAttribute('y2', Bn.y.toFixed(1));
+      o.label.setAttribute('x', ((A.x + Bn.x) / 2).toFixed(1));
+      o.label.setAttribute('y', ((A.y + Bn.y) / 2 - 12).toFixed(1));
+    });
+  }
+  /* 背景星野反向轻摆 + 微缩放，画面有远近层次 */
+  const bs = document.getElementById('bg-svg');
+  if (bs) bs.style.transform = 'rotate(' + (f.sweep * 7 * Math.sin(Math.PI * p)).toFixed(2) + 'deg) scale(' + (1 + 0.035 * Math.sin(Math.PI * p)).toFixed(3) + ')';
+  /* 被点星身后的星尘拖尾（每 46ms 撒一小粒，CSS 自己淡出） */
+  if (!commit && now - f.trail > 46 && Math.sin(Math.PI * raw) > 0.06) {
+    f.trail = now;
+    const fx = document.getElementById('fx-layer') || (function () {
+      const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      g.id = 'fx-layer';
+      document.getElementById('star-svg').appendChild(g);
+      return g;
+    })();
+    const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    const a = Math.random() * Math.PI * 2, rr = 2 + Math.random() * 7;
+    c.setAttribute('cx', (to.n.x + Math.cos(a) * rr).toFixed(1));
+    c.setAttribute('cy', (to.n.y + Math.sin(a) * rr).toFixed(1));
+    c.setAttribute('r', (1.1 + Math.random() * 2.1).toFixed(1));
+    c.setAttribute('class', 'fx-dust');
+    c.setAttribute('fill', '#fffaf0');
+    fx.appendChild(c);
+    setTimeout(() => { try { c.remove(); } catch (e) {} }, 720);
+  }
+  if (commit) {
+    /* 把整盘转过的角度落回各星基准位置与速度，之后继续正常漂浮不跳变；被点星钉在正中 */
+    const angT = f.sweep;
+    for (let i = 0; i < list.length; i++) {
+      const n = list[i].n;
+      const relx = (n.px || 0) - cx, rely = (n.py || 0) - cy;
+      n._fs = 0;
+      if (n.id === f.id) {
+        n.px = cx; n.py = cy; n.x = cx; n.y = cy;
+        continue;
+      }
+      const r = Math.hypot(relx, rely);
+      const dep = 0.78 + 0.22 * (1 - Math.min(1, r / maxR));
+      const ang = angT * dep;
+      const cs = Math.cos(ang), sn = Math.sin(ang);
+      const vx0 = n.vx, vy0 = n.vy;
+      let nx = cx + relx * cs - rely * sn;
+      let ny = cy + relx * sn + rely * cs;
+      const ejT = f.eject && f.eject[n.id];
+      if (ejT) { nx += Math.cos(ejT.ang) * ejT.R; ny += Math.sin(ejT.ang) * ejT.R; }
+      n.px = nx; n.py = ny;
+      n.vx = vx0 * cs - vy0 * sn;
+      n.vy = vx0 * sn + vy0 * cs;
+    }
+    /* 落位后再做几轮圆间距校正（中心选中星当固定锚点）：以防弹出星之间 / 与外围星落点相撞 */
+    const pinO = list.find(o => o.n.id === f.id);
+    const pinR = pinO ? pinO.r : 20;
+    for (let it = 0; it < 8; it++) {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          const aPin = a.n.id === f.id, bPin = b.n.id === f.id;
+          if (aPin && bPin) continue;
+          const minD = (a.r + b.r) * 1.22 + 22 * layoutR + ((aPin || bPin) ? 26 * layoutR : 0);
+          const dx = b.n.px - a.n.px, dy = b.n.py - a.n.py;
+          const d = Math.hypot(dx, dy) || 0.001;
+          if (d < minD) {
+            const need = minD - d;
+            const ux = dx / d, uy = dy / d;
+            if (aPin || bPin) {
+              const o = aPin ? b : a;
+              const dirS = aPin ? 1 : -1;
+              o.n.px += ux * need * dirS; o.n.py += uy * need * dirS;
+            } else {
+              const push = need * 0.52;
+              a.n.px -= ux * push; a.n.py -= uy * push;
+              b.n.px += ux * push; b.n.py += uy * push;
+            }
+          }
+        }
+      }
+    }
+    list.forEach(o => { o.n.x = o.n.px; o.n.y = o.n.py; });
+    if (bs) bs.style.transform = '';
+    pinnedStar = f.id;
+    flyState = null;
+    starRipple(to);
+    /* 新开的悬浮窗（用户没拖过）在星停到正中后再贴到星旁，免得留在起飞点 */
+    const popEl = document.getElementById('spop');
+    if (popEl && popEl.classList.contains('show') && !popUserPlaced && state.view === 'star') {
+      popPos = null; positionPop();
+    }
+  }
+}
+/* 初始/回到星图：让「我」落在舞台正中，同时按「我」到最远星的半径算出合适缩放 */
+function fitMeCam() {
+  const { w, h } = stageSize();
+  if (w < 40 || h < 40) return null;
+  const ns = state.nodes || [];
+  if (!ns.length) return { x: 0, y: 0, k: 1 };
+  let rx = 150, ry = 150;
+  ns.forEach(n => {
+    const x = n.px != null ? n.px : (n.x || 0), y = n.py != null ? n.py : (n.y || 0);
+    const r = (starRadius(n) || 20) + Math.max(n.ax || 0, n.ay || 0) * layoutR + 14;
+    rx = Math.max(rx, Math.abs(x) + r); ry = Math.max(ry, Math.abs(y) + r);
+  });
+  const availW = Math.max(120, w - 72), availH = Math.max(140, h - 96);
+  let k = Math.min(availW * 1000 / (2 * rx * w), availH * 1000 / (2 * ry * w));
+  k = Math.max(CAM_MIN, Math.min(1.25, k));
+  return { x: (state.me && state.me.x) || 0, y: (state.me && state.me.y) || 0, k: k };
+}
+function fitMe(animate) {
+  cancelFly(); pinnedStar = null;
+  const t = fitMeCam();
+  if (!t) return;
+  if (animate) { tweenCam(t, 380); return; }
+  camAnimId++;
+  cam.x = t.x; cam.y = t.y; cam.k = t.k;
+  applyView();
+}
+/* 自动把所有星（按实际半径+漂浮幅度）收进舞台可视区并居中，留够上下边距与底部提示条空间 */
+function fitAllCam() {
+  const { w, h } = stageSize();
+  if (w < 40 || h < 40) return null;   // 导图视图下星图舞台被隐藏，别用 1×1 尺寸算坏镜头
+  const ns = state.nodes || [];
+  if (!ns.length) return { x: 0, y: 0, k: 1 };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  ns.forEach(n => {
+    const x = n.px != null ? n.px : (n.x || 0), y = n.py != null ? n.py : (n.y || 0);
+    const r = (starRadius(n) || 20) + Math.max(n.ax || 0, n.ay || 0) * layoutR + 8;
+    x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r);
+    y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r);
+  });
+  const padX = 36, padTop = 34, padBot = 58;
+  const availW = Math.max(120, w - padX * 2);
+  const availH = Math.max(140, h - padTop - padBot);
+  const bw = Math.max(180, x1 - x0), bh = Math.max(220, y1 - y0);
+  /* 宽屏 / 矮屏要允许缩得更小，否则所有星收不进一屏（clampCamTo 在视野大于世界时自动居中，不会拉偏） */
+  const kFloor = CAM_MIN;
+  let k = Math.min(availW * 1000 / (w * bw), availH * 1000 / (w * bh));
+  k = Math.max(kFloor, Math.min(CAM_MAX, k));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const hh = VB.baseHalf / k;
+  const bandMid = padTop + availH / 2;
+  return { x: cx, y: cy - ((bandMid / h - 0.5) * 2 * hh), k: k };
+}
+function fitAll(animate) {
+  cancelFly(); pinnedStar = null;
+  const fc = fitAllCam();
+  if (!fc) return;
+  const to = clampCamTo(fc);
+  fitCam = { x: to.x, y: to.y, k: to.k };
+  if (animate) { tweenCam(to, 360); return; }
+  camAnimId++;
+  cam.x = to.x; cam.y = to.y; cam.k = to.k;
+  applyView();
+}
+function resetCam() {
+  fitAll(true);
+  toast('已把全部 ' + state.nodes.length + ' 颗星收进屏幕');
+}
+function stageSize() {
+  const st = document.getElementById('stage');
+  return { w: st.clientWidth || 1, h: st.clientHeight || 1 };
+}
+/* 顶部三行栏的实际底边（含刘海安全区），小卡/居中都要避开它 */
+function topSafePx() {
+  const wb = document.getElementById('wbar');
+  if (wb && wb.offsetHeight) { const r = wb.getBoundingClientRect(); if (r.height) return Math.round(r.bottom) + 6; }
+  return 134;
+}
+/* 把舞台顶边钉在三行导航栏下方，星图只在剩余可视区域内绘制与缩放 */
+function syncStageTop() {
+  const top = topSafePx();
+  document.documentElement.style.setProperty('--stage-top', top + 'px');
+  return top;
+}
+function screenToWorld(sx, sy) {
+  const { w, h } = stageSize();
+  const hw = 500 / cam.k, hh = VB.baseHalf / cam.k;
+  return { x: cam.x + (sx / w - 0.5) * 2 * hw, y: cam.y + (sy / h - 0.5) * 2 * hh };
+}
+function zoomAt(sx, sy, nk) {
+  const { w, h } = stageSize();
+  const before = screenToWorld(sx, sy);
+  cam.k = Math.max(CAM_MIN, Math.min(CAM_MAX, nk));
+  const hw = 500 / cam.k, hh = VB.baseHalf / cam.k;
+  cam.x = before.x - (sx / w - 0.5) * 2 * hw;
+  cam.y = before.y - (sy / h - 0.5) * 2 * hh;
+  clampCam(); applyView();
+}
+function tweenCam(to, dur) {
+  const id = ++camAnimId;
+  const target = clampCamTo({ x: to.x, y: to.y, k: Math.max(CAM_MIN, Math.min(CAM_MAX, to.k)) });
+  const from = { x: cam.x, y: cam.y, k: cam.k };
+  const t0 = performance.now();
+  const step = now => {
+    if (id !== camAnimId) return;
+    const p = Math.min(1, (now - t0) / (dur || 320)), e = 1 - Math.pow(1 - p, 3);
+    cam.x = from.x + (target.x - from.x) * e;
+    cam.y = from.y + (target.y - from.y) * e;
+    cam.k = from.k + (target.k - from.k) * e;
+    applyView();
+    if (p < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function centerNode(id, k) {
+  if (state.view !== 'star') return;
+  const n = state.nodes.find(x => x.id === id);
+  if (!n) return;
+  flyToStar(id, k ? { k: Math.max(cam.k, k) } : null);
+}
+function starBounds() {
+  return { x0: -WORLD.xMax + 80, x1: WORLD.xMax - 80, y0: -WORLD.yMax + 130, y1: WORLD.yMax - 130 };
+}
+function hashSeed(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return h >>> 0;
+}
+function mulberry(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+let starView = { nodes: [], edges: [], raf: 0, last: 0, t: 0, loop: false, guard: false };
+
+/* 单颗星的内部结构（按半径/亮度生成；权重/分类变化时只重建这一颗的子节点，位置不跳） */
+function nodeInner(o) {
+  const n = o.n, r = o.r, idx = o.idx, isMe = n.id === ME;
+  const rd = (3.2 + (idx % 5) * 0.75).toFixed(1);
+  const ray = Math.max(r * 2.55, 15);
+  let tagTxt = '';
+  if (n.isWorld) {
+    tagTxt = (n.campCount || 0) + ' 个阵营 · ' + (n.members || 0) + ' 人';
+  } else if (!isMe) {
+    const m = metaOf(n.id);
+    tagTxt = [m.wid ? worldName(m.wid) : '', m.cid ? campName(m.wid, m.cid) : ''].filter(Boolean).join(' · ');
+  }
+  return '<circle class="hit" r="55" fill="transparent"/>' +
+    /* 自然星晕：径向渐变由中心向外无级淡出到 0，没有圆形硬边（原圆片+模糊在星云底上会显出一圈圆盘） */
+    '<circle class="halo" r="' + (r * 2.9 + 12).toFixed(1) + '" fill="url(#haloGrad)"/>' +
+    '<g class="rays" stroke="#ece5d3" stroke-width=".55" stroke-linecap="round" style="animation-duration:' +
+      rd + 's;animation-delay:-' + (rd / 2) + 's">' +
+      '<line x1="' + (-ray) + '" y1="0" x2="' + ray.toFixed(1) + '" y2="0"/>' +
+      '<line x1="0" y1="' + (-ray) + '" x2="0" y2="' + ray.toFixed(1) + '"/></g>' +
+    '<g><path class="core" d="' + starPath(r) + '" fill="#fffaf0" style="animation-duration:' +
+      (3.8 + (idx % 4) * 0.8).toFixed(1) + 's;animation-delay:-' + (1 + (idx % 3)).toFixed(1) + 's"/></g>' +
+    (isMe || n.isWorld ? '<circle r="' + (r + 7) + '" fill="none" stroke="#ece5d3" stroke-opacity=".42" stroke-width=".8"/>' : '') +
+    '<circle class="selring" r="' + (r + 14) + '" fill="none" stroke="#fffaf0" stroke-width=".7" stroke-dasharray="2 5"/>' +
+    '<text class="node-name" y="' + (r + (isMe ? 31 : 28)).toFixed(1) + '" text-anchor="middle">' + esc(n.name) + '</text>' +
+    (tagTxt ? '<text class="node-tag" y="' + (r + (isMe ? 51 : 47)).toFixed(1) + '" text-anchor="middle">' + esc(tagTxt) + '</text>' : '') +
+    (n.isWorld ? '' :
+      '<g class="chkmark" transform="translate(' + (r + 15) + ',' + (-r - 11) + ')">' +
+      '<circle r="11" fill="#ece5d3"/>' +
+      '<path d="M-5 0.2l3.4 3.5L5.2 -4" fill="none" stroke="#0b0a12" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></g>');
+}
+/* 按当前聊天量 + 权重 + 分类标签刷新所有星的外观 */
+function applyStarVisuals() {
+  starView.nodes.forEach(o => {
+    o.r = starRadius(o.n);
+    o.g.innerHTML = nodeInner(o);
+    o.g.style.opacity = (o.n.id === ME || o.n.isWorld) ? '1' : starAlpha(o.n).toFixed(2);
+  });
+}
+
+function buildStar() {
+  const svg = document.getElementById('star-svg');
+  if (!svg) return;
+  const NS = 'http://www.w3.org/2000/svg';
+  svg.innerHTML = '<defs><radialGradient id="haloGrad">' +
+    '<stop offset="0%" stop-color="#fff7e6" stop-opacity=".78"/>' +
+    '<stop offset="20%" stop-color="#ffeecd" stop-opacity=".36"/>' +
+    '<stop offset="48%" stop-color="#f4e6cc" stop-opacity=".12"/>' +
+    '<stop offset="76%" stop-color="#ece5d3" stop-opacity=".035"/>' +
+    '<stop offset="100%" stop-color="#ece5d3" stop-opacity="0"/>' +
+    '</radialGradient></defs><g id="edge-layer"></g><g id="node-layer"></g><g id="fx-layer"></g>';
+  const edgeLayer = svg.querySelector('#edge-layer');
+  const nodeLayer = svg.querySelector('#node-layer');
+
+  /* ---- 连线：默认不可见，选中某颗星 / 搜索命中 / 筛选时点亮 ---- */
+  starView.edges = [];
+  state.edges.forEach(e => {
+    const A = state.nodes.find(n => n.id === e.a), Bn = state.nodes.find(n => n.id === e.b);
+    if (!A || !Bn) return;
+    const st = edgeStyle(e.rel);
+    const g = document.createElementNS(NS, 'g');
+    g.setAttribute('class', 'edge-g');
+    const line = document.createElementNS(NS, 'line');
+    line.setAttribute('stroke', '#ece5d3');
+    line.setAttribute('stroke-width', st.w);
+    line.setAttribute('stroke-opacity', '.86');
+    line.setAttribute('stroke-dasharray', st.dash);
+    line.setAttribute('stroke-linecap', 'round');
+    const label = document.createElementNS(NS, 'text');
+    label.setAttribute('class', 'rel-label');
+    label.setAttribute('text-anchor', 'middle');
+    label.textContent = e.label || (e.rel2 ? (e.rel + ' / ' + e.rel2) : e.rel);
+    g.appendChild(line); g.appendChild(label);
+    edgeLayer.appendChild(g);
+    starView.edges.push({ e: e, g: g, line: line, label: label, vis: false });
+  });
+
+  /* ---- 星：每颗独立漂浮 ---- */
+  starView.nodes = [];
+  state.nodes.forEach((n, idx) => {
+    const isMe = n.id === ME;
+    const rnd = mulberry(hashSeed(n.id + '#' + idx));
+    n.px = n.x || 0; n.py = n.y || 0;
+    const ang = rnd() * Math.PI * 2;
+    const spd = isMe ? 2.4 : (3.0 + rnd() * 4.6);
+    n.vx = Math.cos(ang) * spd;
+    n.vy = Math.sin(ang) * spd;
+    n.ph1 = rnd() * Math.PI * 2; n.ph2 = rnd() * Math.PI * 2;
+    n.w1 = 0.07 + rnd() * 0.10; n.w2 = 0.06 + rnd() * 0.10;
+    n.ax = 18 + rnd() * 30; n.ay = 18 + rnd() * 30;   // 漂浮弧度加大（再乘设备自适应系数 layoutR）
+    n.x = n.px; n.y = n.py;
+
+    const g = document.createElementNS(NS, 'g');
+    g.setAttribute('class', 'node');
+    g.setAttribute('data-id', n.id);
+    g.setAttribute('transform', 'translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')');
+    g.onclick = ev => {
+      ev.stopPropagation();
+      if (starView.guard) return;
+      if (state.batch) { toggleChecked(n.id); return; }
+      select(n.id);
+    };
+    nodeLayer.appendChild(g);
+    starView.nodes.push({ n: n, g: g, r: 10, idx: idx });
+  });
+
+  computeLayoutR();
+  applyStarVisuals();
+  updateStarSelection();
+}
+
+/* 每帧：推位置、写 transform、连线跟星走 */
+function stepStars(dt, t) {
+  const B = starBounds();
+  const list = starView.nodes;
+  const pinnedId = (state.view === 'star' && pinnedStar && state.sel === pinnedStar && !flyState) ? pinnedStar : null;
+  list.forEach(o => {
+    const n = o.n;
+    if (pinnedId && n.id === pinnedId) {
+      n.px = cam.x; n.py = cam.y; n.x = cam.x; n.y = cam.y;
+      return;
+    }
+    n.px += n.vx * dt; n.py += n.vy * dt;
+    if (n.px < B.x0) { n.px = B.x0; n.vx = Math.abs(n.vx); }
+    if (n.px > B.x1) { n.px = B.x1; n.vx = -Math.abs(n.vx); }
+    if (n.py < B.y0) { n.py = B.y0; n.vy = Math.abs(n.vy); }
+    if (n.py > B.y1) { n.py = B.y1; n.vy = -Math.abs(n.vy); }
+    n.x = n.px + Math.sin(t * n.w1 + n.ph1) * n.ax * layoutR;
+    n.y = n.py + Math.cos(t * n.w2 + n.ph2) * n.ay * layoutR;
+  });
+  /* 漂浮靠太近就互相推开：圆与圆（含名字间距）绝不重叠、好点击。
+     必须把推开量写回基准坐标 px/py —— 只改本帧 x/y 的话下一帧会被 px/py+漂浮重置，永远弹回原位。
+     选中钉在正中的星当固定锚点不动，重叠量全推给另一颗，并额外多留一圈，中间位置自然空出来。 */
+  const pinIdx = pinnedId ? list.findIndex(o => o.n.id === pinnedId) : -1;
+  if (!flyState) {
+    for (let it = 0; it < 4; it++) {
+      for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        for (let j = i + 1; j < list.length; j++) {
+          const b = list[j];
+          const aPin = (i === pinIdx), bPin = (j === pinIdx);
+          if (aPin && bPin) continue;
+          const minD = (a.r + b.r) * 1.22 + 22 * layoutR + ((aPin || bPin) ? 26 * layoutR : 0);
+          const dx = b.n.x - a.n.x, dy = b.n.y - a.n.y;
+          const d = Math.hypot(dx, dy) || 0.001;
+          if (d < minD) {
+            const need = minD - d;
+            const ux = dx / d, uy = dy / d;
+            if (aPin || bPin) {
+              /* 钉住的选中星不动：把另一颗整段推离，同时改基准坐标让下一帧也保持距离 */
+              const dirS = aPin ? 1 : -1;
+              const o = aPin ? b : a;
+              o.n.x += ux * need * dirS; o.n.y += uy * need * dirS;
+              o.n.px += ux * need * dirS * 0.55; o.n.py += uy * need * dirS * 0.55;
+            } else {
+              const push = need * 0.52;
+              a.n.x -= ux * push; a.n.y -= uy * push;
+              b.n.x += ux * push; b.n.y += uy * push;
+              a.n.px -= ux * push; a.n.py -= uy * push;
+              b.n.px += ux * push; b.n.py += uy * push;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (pinnedId) {
+    const po = list.find(o => o.n.id === pinnedId);
+    if (po) { po.n.px = cam.x; po.n.py = cam.y; po.n.x = cam.x; po.n.y = cam.y; }
+  }
+  list.forEach(o => {
+    const n = o.n;
+    o.g.setAttribute('transform', 'translate(' + n.x.toFixed(1) + ',' + n.y.toFixed(1) + ')');
+  });
+  const filt = queryFilter();
+  if (state.sel || filt) {
+    starView.edges.forEach(o => {
+      if (!o.vis) return;
+      const A = state.nodes.find(n => n.id === o.e.a), Bn = state.nodes.find(n => n.id === o.e.b);
+      if (!A || !Bn) return;
+      o.line.setAttribute('x1', A.x.toFixed(1)); o.line.setAttribute('y1', A.y.toFixed(1));
+      o.line.setAttribute('x2', Bn.x.toFixed(1)); o.line.setAttribute('y2', Bn.y.toFixed(1));
+      o.label.setAttribute('x', ((A.x + Bn.x) / 2).toFixed(1));
+      o.label.setAttribute('y', ((A.y + Bn.y) / 2 - 12).toFixed(1));
+    });
+  }
+}
+
+function startStarLoop() {
+  if (starView.loop) return;
+  starView.loop = true;
+  starView.last = 0;
+  const tick = t => {
+    starView.raf = requestAnimationFrame(tick);
+    if (state.view !== 'star' || document.hidden) { starView.last = t; return; }
+    if (!starView.last) { starView.last = t; return; }
+    const dt = Math.min(0.06, (t - starView.last) / 1000) || 0;
+    starView.last = t; starView.t += dt;
+    stepStars(dt, starView.t);
+    if (flyState) stepFly(t);
+    /* 悬浮小窗固定在屏幕上，不再跟着星漂移/相机移动走 */
+  };
+  starView.raf = requestAnimationFrame(tick);
+}
+
+/* 选中 / 搜索 / 批量 的显隐态：只改 class / opacity，不重建 DOM */
+function updateStarSelection() {
+  const sel = state.batch ? null : state.sel;
+  const filt = queryFilter();
+  const keep = sel ? neighborsOf(sel) : null;
+  starView.nodes.forEach(o => {
+    const id = o.n.id;
+    let on = true;
+    if (sel) on = keep.has(id);
+    if (filt && id !== ME && !filt.ids.has(id)) on = false;
+    o.g.classList.toggle('dim', !on);
+    o.g.classList.toggle('rel', !!sel && id !== sel && keep.has(id) && on);
+    o.g.classList.toggle('sel', sel === id);
+    o.g.classList.toggle('chk', !!state.batch && state.checked.has(id));
+  });
+  starView.edges.forEach(o => {
+    const visSel = !!sel && (o.e.a === sel || o.e.b === sel);
+    const visQ = !!filt && o.e.a !== ME && o.e.b !== ME && filt.ids.has(o.e.a) && filt.ids.has(o.e.b);
+    /* 世界观关系模式没有选中时，把世界之间的连线淡淡全部铺出来，一眼能看到世界网 */
+    const visIdle = !!state.wmode && !sel && !filt && !state.batch && o.e.a !== ME && o.e.b !== ME;
+    const vis = visSel || visQ || visIdle;
+    o.vis = vis;
+    o.g.style.opacity = vis ? ((visSel || visQ) ? '1' : '0.34') : '0';
+    if (vis) {
+      const A = state.nodes.find(n => n.id === o.e.a), Bn = state.nodes.find(n => n.id === o.e.b);
+      if (A && Bn) {
+        o.line.setAttribute('x1', A.x.toFixed(1)); o.line.setAttribute('y1', A.y.toFixed(1));
+        o.line.setAttribute('x2', Bn.x.toFixed(1)); o.line.setAttribute('y2', Bn.y.toFixed(1));
+        o.label.setAttribute('x', ((A.x + Bn.x) / 2).toFixed(1));
+        o.label.setAttribute('y', ((A.y + Bn.y) / 2 - 12).toFixed(1));
+      }
+    }
+  });
+}
+
+/* ============================================================
+   指针：单指平移 / 双指捏合缩放 / 滚轮缩放 / 轻点空白取消选中
+   ============================================================ */
+const stageEl = document.getElementById('stage');
+const ptrs = new Map();
+let dragState = null, pinchState = null;
+
+function bumpGuard() {
+  starView.guard = true;
+  setTimeout(() => { starView.guard = false; }, 70);
+}
+function fadeHint() {
+  const st = document.getElementById('stage');
+  if (st && !st.classList.contains('hint-fade')) st.classList.add('hint-fade');
+}
+
+stageEl.addEventListener('pointerdown', ev => {
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (ptrs.size === 1) {
+    dragState = { x: ev.clientX, y: ev.clientY, camX: cam.x, camY: cam.y, moved: false };
+    pinchState = null;
+  } else if (ptrs.size === 2) {
+    const pts = Array.from(ptrs.values());
+    const a = pts[0], b = pts[1], r = stageEl.getBoundingClientRect();
+    const mid = { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top };
+    pinchState = { d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, k0: cam.k, world: screenToWorld(mid.x, mid.y) };
+    if (dragState) dragState.moved = true;
+  }
+});
+window.addEventListener('pointermove', ev => {
+  if (!ptrs.has(ev.pointerId)) return;
+  ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (ptrs.size >= 2 && pinchState) {
+    const pts = Array.from(ptrs.values());
+    const a = pts[0], b = pts[1], r = stageEl.getBoundingClientRect();
+    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    cancelFly(); pinnedStar = null;
+    cam.k = Math.max(CAM_MIN, Math.min(CAM_MAX, pinchState.k0 * d / pinchState.d0));
+    const { w, h } = stageSize();
+    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+    const hw = 500 / cam.k, hh = VB.baseHalf / cam.k;
+    cam.x = pinchState.world.x - (mx / w - 0.5) * 2 * hw;
+    cam.y = pinchState.world.y - (my / h - 0.5) * 2 * hh;
+    camAnimId++;
+    dragState && (dragState.moved = true);
+    clampCam(); applyView(); fadeHint();
+  } else if (ptrs.size === 1 && dragState) {
+    const dx = ev.clientX - dragState.x, dy = ev.clientY - dragState.y;
+    if (!dragState.moved && Math.hypot(dx, dy) > 6) dragState.moved = true;
+    if (dragState.moved) {
+      cancelFly(); pinnedStar = null;
+      const { w, h } = stageSize();
+      const hw = 500 / cam.k, hh = VB.baseHalf / cam.k;
+      camAnimId++;
+      cam.x = dragState.camX - (dx / w) * 2 * hw;
+      cam.y = dragState.camY - (dy / h) * 2 * hh;
+      clampCam(); applyView(); fadeHint();
+    }
+  }
+});
+function endPointer(ev) {
+  if (!ptrs.has(ev.pointerId)) return;
+  const wasCam = (dragState && dragState.moved) || (pinchState && pinchState.moved);
+  ptrs.delete(ev.pointerId);
+  if (ptrs.size === 1) {
+    /* 双指松开一根：剩下的那根继续平移 */
+    const p = Array.from(ptrs.values())[0];
+    dragState = { x: p.x, y: p.y, camX: cam.x, camY: cam.y, moved: true };
+    pinchState = null;
+  } else if (ptrs.size === 0) {
+    dragState = null; pinchState = null;
+    if (wasCam) bumpGuard();
+  }
+}
+window.addEventListener('pointerup', endPointer);
+window.addEventListener('pointercancel', endPointer);
+stageEl.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  const r = stageEl.getBoundingClientRect();
+  const factor = Math.exp(-(ev.deltaY || 0) * 0.0014);
+  camAnimId++;
+  cancelFly(); pinnedStar = null;
+  zoomAt(ev.clientX - r.left, ev.clientY - r.top, cam.k * factor);
+  fadeHint();
+}, { passive: false });
+
+/* ============================================================
+   星旁小卡片：点星后出现在星旁边空白处，跟着星走
+   - 角色卡：世界观 / 阵营下拉（可新建）、描述、与每个人（含玩家）的关系下拉
+   - 世界卡：简介、阵营与成员、与其他世界观的关系（只读）
+   ============================================================ */
+let popSize = { w: 210, h: 260 };
+/* 悬浮小窗位置（屏幕 px）：点星第一次出现时贴在星旁空白处，之后固定不动；拖动后记住新位置，切角色不重置 */
+let popPos = null, popDrag = null, popUserPlaced = false;
+/* 点了悬浮窗右上角 X 只暂时收起窗口：选中关系与连线高亮继续保留；同时把顶部悬浮窗开关置为关，切别的星也不再弹 */
+let popHidden = false;
+/* 顶部「悬浮窗」总开关：关着时点星只亮关系不弹窗；开着时点星即召唤（默认开，刷新页面恢复开） */
+let popOn = true;
+function syncPopBtn() {
+  const b = document.getElementById('btn-pop');
+  if (!b) return;
+  b.classList.toggle('off', !popOn);
+  b.setAttribute('aria-label', popOn ? '悬浮窗：开（点此关闭）' : '悬浮窗：关（点此打开）');
+  b.title = '悬浮窗：' + (popOn ? '开' : '关');
+}
+function setPopOn(on) {
+  popOn = !!on;
+  syncPopBtn();
+  const pop = document.getElementById('spop');
+  if (!popOn) {
+    popDrag = null; popPos = null;
+    pop.classList.remove('dragging', 'show');
+  } else if (state.sel) {
+    popHidden = false;
+    renderPop();
+  }
+}
+const POP_GRIP_SVG = '<svg viewBox="0 0 10 14" width="8" height="13" fill="currentColor"><circle cx="2.5" cy="2" r="1.1"/><circle cx="7.5" cy="2" r="1.1"/><circle cx="2.5" cy="7" r="1.1"/><circle cx="7.5" cy="7" r="1.1"/><circle cx="2.5" cy="12" r="1.1"/><circle cx="7.5" cy="12" r="1.1"/></svg>';
+function clampPopPos(left, top) {
+  const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+  const pop = document.getElementById('spop');
+  const pw = pop.offsetWidth || popSize.w, ph = pop.offsetHeight || popSize.h;
+  const pad = 6, topSafe = topSafePx();
+  return {
+    left: Math.round(Math.max(pad, Math.min(vw - pad - pw, left))),
+    top: Math.round(Math.max(topSafe, Math.min(vh - pad - ph, top)))
+  };
+}
+function applyPopPos() {
+  if (!popPos) return;
+  popPos = clampPopPos(popPos.left, popPos.top);
+  const pop = document.getElementById('spop');
+  pop.style.left = popPos.left + 'px';
+  pop.style.top = popPos.top + 'px';
+}
+let popWinBound = false;
+function applyPopDragMove(ev) {
+  if (!popDrag || ev.pointerId !== popDrag.id) return;
+  const pop = document.getElementById('spop');
+  popPos = clampPopPos(ev.clientX - popDrag.dx, ev.clientY - popDrag.dy);
+  popUserPlaced = true;
+  pop.style.left = popPos.left + 'px';
+  pop.style.top = popPos.top + 'px';
+  if (ev.cancelable) ev.preventDefault();
+}
+function endPopDrag(ev) {
+  if (!popDrag || ev.pointerId !== popDrag.id) return;
+  const pop = document.getElementById('spop');
+  try { pop.releasePointerCapture(ev.pointerId); } catch (e) {}
+  popDrag = null;
+  pop.classList.remove('dragging');
+}
+/* 按住整张悬浮小窗任意非控件处即可拖动；window 兜底监听（不依赖 pointer capture 能否接管） */
+function attachPopDrag(pop) {
+  if (!pop.querySelector('.sp-head')) return;
+  if (!popWinBound) {
+    popWinBound = true;
+    window.addEventListener('pointermove', applyPopDragMove);
+    window.addEventListener('pointerup', endPopDrag);
+    window.addEventListener('pointercancel', endPopDrag);
+  }
+  const isCtl = t => !!(t && t.closest && t.closest('button,select,input,textarea,a,option,label'));
+  pop.onpointerdown = ev => {
+    if (isCtl(ev.target)) return;
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    const r = pop.getBoundingClientRect();
+    popDrag = { id: ev.pointerId, dx: ev.clientX - r.left, dy: ev.clientY - r.top };
+    try { pop.setPointerCapture(ev.pointerId); } catch (e) {}
+    pop.classList.add('dragging');
+    if (ev.cancelable) ev.preventDefault();
+    ev.stopPropagation();
+  };
+}
+function closePop() {
+  popDrag = null; popPos = null; popUserPlaced = false;
+  const pop = document.getElementById('spop');
+  pop.classList.remove('dragging', 'show');
+  /* 只收起悬浮窗，不清 state.sel：后面的关系线与高亮保持显示；顶部开关同步为「关」 */
+  popOn = false;
+  syncPopBtn();
+}
+function relBetween(a, b) {
+  if (a === b) return '无';
+  if (a === ME) { const t = rawChar(b); return t ? normRel(t.relation) : '无'; }
+  if (b === ME) { const t = rawChar(a); return t ? normRel(t.relation) : '无'; }
+  const t = rawChar(a);
+  return (t && t.peerRelations && t.peerRelations[b]) ? normRel(t.peerRelations[b]) : '无';
+}
+async function saveRelation(fromId, toId, rawVal) {
+  const val = normRel(rawVal);
+  let targetId, isPeer = false, peerId = null;
+  if (fromId === ME) targetId = toId;
+  else if (toId === ME) targetId = fromId;
+  else { targetId = fromId; isPeer = true; peerId = toId; }
+  if (targetId === ME) return;
+  const rec = rawChar(targetId);
+  if (!rec) return;
+  if (isPeer) {
+    rec.peerRelations = rec.peerRelations || {};
+    if (val === '无') delete rec.peerRelations[peerId]; else rec.peerRelations[peerId] = val;
+  } else {
+    rec.relation = val;
+  }
+  const isExtra = state.extra.indexOf(rec) !== -1;
+  if (isExtra) saveExtra();
+  else if (!isDemo()) {
+    await idbPut('characters', rec);
+    notifyParent();
+  }
+  rebuildKeepingPositions();
+}
+function relOptions(cur, withNone) {
+  const list = REL_TYPES.slice();
+  if (cur && cur !== '无' && list.indexOf(cur) === -1) list.push(cur);
+  return list.map(r => '<option value="' + esc(r) + '"' + (r === cur ? ' selected' : '') + '>' + esc(r) + '</option>').join('');
+}
+/* 分类/树 变化后统一刷新（不改星的位置，除非正在世界观图里需要重建节点） */
+function afterTreeChange() {
+  applyStarVisuals(); updateStarSelection(); updateSub(); renderWbar(); renderPop();
+  if (state.wmode) { layout(); buildStar(); renderMap(); renderPop(); }
+}
+function renderPop() {
+  const pop = document.getElementById('spop');
+  if ((state.view !== 'star' && state.view !== 'map') || state.batch || !state.sel || popHidden || !popOn) { pop.classList.remove('show'); return; }
+  const n = state.nodes.find(x => x.id === state.sel);
+  if (!n) { pop.classList.remove('show'); return; }
+  if (n.isWorld) { renderWorldPop(pop, n); return; }
+  const m = metaOf(n.id);
+  const w = m.wid ? findWorld(m.wid) : null;
+  const lim = CHAR_DESC_LIMIT;
+  const closeSvg = '<svg viewBox="0 0 20 20" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/></svg>';
+  const deg = state.edges.filter(e => e.a === n.id || e.b === n.id).length;
+  let sub = '';
+  if (n.id === ME) sub = '你自己 · ' + deg + ' 条关系';
+  else if (n.extra) sub = '仅星图角色 · ' + deg + ' 条关系';
+  else {
+    const cnt = (state.counts && state.counts[n.id]) || 0;
+    sub = (state.chatMax ? ('聊天 ' + cnt + ' 条 · ') : '') + '星等 ' + weightOf(n.id).toFixed(2) + '× · ' + deg + ' 条关系';
+  }
+
+  /* 世界观 / 阵营 下拉（可直接新建） */
+  let formHtml = '';
+  if (n.id !== ME) {
+    const wOpts = '<option value="">未设世界观</option>' +
+      state.tree.worlds.map(x => '<option value="' + esc(x.id) + '"' + (x.id === m.wid ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') +
+      '<option value="__new__">＋ 新建世界观…</option>';
+    const cOpts = '<option value="">' + (w ? '未设阵营' : '先选世界观') + '</option>' +
+      (w ? w.camps.map(x => '<option value="' + esc(x.id) + '"' + (x.id === m.cid ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') +
+        '<option value="__new__">＋ 新建阵营…</option>' : '');
+    formHtml =
+      '<div class="sp-frow"><span class="sp-fk">世界观</span><select class="sp-sel" id="sp-world" aria-label="世界观">' + wOpts + '</select></div>' +
+      '<div class="sp-frow"><span class="sp-fk">阵营</span><select class="sp-sel" id="sp-camp" aria-label="阵营"' + (w ? '' : ' disabled') + '>' + cOpts + '</select></div>' +
+      '<div class="sp-descbox"><textarea class="sp-desc" id="sp-desc" maxlength="' + lim + '" placeholder="角色 / 阵营描述（最多 ' + lim + ' 字）">' + esc(m.desc || '') + '</textarea>' +
+      '<span class="sp-count" id="sp-count">' + (m.desc || '').length + '/' + lim + '</span></div>';
+  }
+
+  const list = [state.me].concat(state.nodes.filter(x => x.id !== n.id && x.id !== ME));
+  const rows = list.map(o => {
+    const cur = relBetween(n.id, o.id);
+    return '<div class="sp-row"><span class="sp-k">' + esc(o.id === ME ? '你' : o.name) + '</span>' +
+      '<select class="sp-sel" data-to="' + esc(o.id) + '" aria-label="' + esc((o.id === ME ? '你' : o.name) + '的关系') + '">' +
+      relOptions(cur) + '</select></div>';
+  }).join('');
+  pop.innerHTML =
+    '<div class="sp-head"><span class="sp-ico">' + starGlyphSVG(14) + '</span><b class="sp-name">' + esc(n.name) + '</b>' +
+      '<span class="sp-grip" aria-hidden="true">' + POP_GRIP_SVG + '</span>' +
+      '<button class="sp-close" id="sp-close" aria-label="关闭悬浮窗">' + closeSvg + '</button></div>' +
+    formHtml +
+    '<div class="sp-sub">' + esc(sub) + '</div>' +
+    '<div class="sp-sec">' + (n.id === ME ? '与每个人的关系' : '与每个人 / 你的关系') + '</div>' +
+    '<div class="sp-list">' + rows + '</div>';
+
+  pop.querySelector('#sp-close').onclick = ev => {
+    ev.stopPropagation();
+    closePop();
+  };
+  pop.querySelectorAll('.sp-sel[data-to]').forEach(sel => {
+    sel.onchange = () => { saveRelation(n.id, sel.dataset.to, sel.value); };
+  });
+  const sw = pop.querySelector('#sp-world');
+  if (sw) sw.onchange = async () => {
+    let wid = sw.value;
+    if (wid === '__new__') {
+      const name = await askText('新建世界观', '创建后直接选给「' + n.name + '」。', '比如：仙侠世界');
+      if (!name) { renderPop(); return; }
+      let w2 = findWorldByName(name);
+      if (!w2) { w2 = addWorld(name, '', []); toast('已新建世界观「' + name + '」'); }
+      setMeta(n.id, { wid: w2.id, cid: '' });
+    } else {
+      const cur = metaOf(n.id);
+      setMeta(n.id, { wid: wid, cid: cur.wid === wid ? cur.cid : '' });
+    }
+    afterTreeChange();
+  };
+  const sc = pop.querySelector('#sp-camp');
+  if (sc) sc.onchange = async () => {
+    const cur = metaOf(n.id);
+    if (!cur.wid) { toast('先给 TA 选一个世界观'); renderPop(); return; }
+    const cid = sc.value;
+    if (cid === '__new__') {
+      const w3 = findWorld(cur.wid);
+      if (!w3) { renderPop(); return; }
+      const name = await askText('新建阵营', '新阵营会加在世界观「' + w3.name + '」下面。', '比如：天界');
+      if (!name) { renderPop(); return; }
+      let cp = w3.camps.find(x => x.name === name);
+      if (!cp) cp = addCamp(w3.id, name, '');
+      setMeta(n.id, { cid: cp.id });
+    } else {
+      setMeta(n.id, { cid: cid });
+    }
+    afterTreeChange();
+  };
+  const descEl = pop.querySelector('#sp-desc');
+  if (descEl) {
+    let dt = 0;
+    const saveDesc = () => setMeta(n.id, { desc: descEl.value.slice(0, CHAR_DESC_LIMIT) });
+    descEl.oninput = () => {
+      const v = descEl.value.slice(0, CHAR_DESC_LIMIT);
+      const cEl = pop.querySelector('#sp-count');
+      if (cEl) cEl.textContent = v.length + '/' + CHAR_DESC_LIMIT;
+      clearTimeout(dt);
+      dt = setTimeout(saveDesc, 260);
+    };
+    descEl.onblur = saveDesc;
+    descEl.onclick = ev => ev.stopPropagation();
+  }
+  pop.classList.remove('offscreen');
+  pop.classList.add('show');
+  popSize.w = pop.offsetWidth || 210;
+  popSize.h = pop.offsetHeight || 260;
+  attachPopDrag(pop);
+  /* 悬浮窗：已有位置（拖过或上一次开窗）就留在原地；第一次出现才贴到星旁空白处 */
+  if (popPos) applyPopPos(); else positionPop();
+}
+function renderWorldPop(pop, n) {
+  const w = findWorld(n.wid);
+  if (!w) { pop.classList.remove('show'); return; }
+  const lim = descLimit();
+  const chars = worldChars(w.id);
+  const closeSvg = '<svg viewBox="0 0 20 20" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M5.4 5.4l9.2 9.2M14.6 5.4l-9.2 9.2"/></svg>';
+  const campHtml = w.camps.map(cp => {
+    const cs = chars.filter(c => metaOf(c.id).cid === cp.id);
+    return '<div class="sp-wcamp"><b>' + esc(cp.name) + ' <i>' + cs.length + ' 人</i></b>' +
+      (cp.desc ? '<p>' + esc(cp.desc) + '</p>' : '') +
+      (cs.length ? '<em>' + cs.map(c => esc(c.name)).join('、') + '</em>' : '') + '</div>';
+  }).join('') || '<div class="mempty" style="padding:4px 0;font-size:10.5px;">这个世界观还没有阵营</div>';
+  const wEdges = state.edges.filter(e => e.a === n.id || e.b === n.id);
+  const relHtml = wEdges.map(e => {
+    const oid = e.a === n.id ? e.b : e.a;
+    const on = state.nodes.find(x => x.id === oid);
+    return '<div class="sp-row"><span class="sp-k">' + esc(on ? on.name : '?') + '</span><span class="sp-r">' + esc(e.label || e.rel) + '</span></div>';
+  }).join('') || '<div class="mempty" style="padding:4px 0;font-size:10.5px;">还没有与其他世界观相连的关系</div>';
+  pop.innerHTML =
+    '<div class="sp-head"><span class="sp-ico">' + starGlyphSVG(14) + '</span><b class="sp-name">' + esc(w.name) + '</b>' +
+      '<span class="sp-grip" aria-hidden="true">' + POP_GRIP_SVG + '</span>' +
+      '<button class="sp-close" id="sp-close" aria-label="关闭悬浮窗">' + closeSvg + '</button></div>' +
+    (w.desc ? '<div class="sp-wdesc">' + esc(w.desc).slice(0, lim * 2) + '</div>' : '') +
+    '<div class="sp-sub">' + w.camps.length + ' 个阵营 · ' + chars.length + ' 人 · ' + wEdges.length + ' 条世界关系</div>' +
+    '<div class="sp-list"><div class="sp-sec">阵营</div>' + campHtml +
+      '<div class="sp-sec">与其他世界观的关系</div>' + relHtml + '</div>';
+  pop.querySelector('#sp-close').onclick = ev => {
+    ev.stopPropagation();
+    closePop();
+  };
+  pop.classList.remove('offscreen');
+  pop.classList.add('show');
+  popSize.w = pop.offsetWidth || 210;
+  popSize.h = pop.offsetHeight || 260;
+  attachPopDrag(pop);
+  if (popPos) applyPopPos(); else positionPop();
+}
+/* 把卡片放在星旁边的空白处：优先左右，其次上下；躲开别的星，夹在可视安全区内 */
+function positionPop() {
+  const pop = document.getElementById('spop');
+  if (!pop.classList.contains('show')) return;
+  if (state.view === 'map') { positionPopMap(pop); return; }
+  const o = starView.nodes.find(x => x.n.id === state.sel);
+  if (!o) return;
+  const { w, h } = stageSize();
+  const sr = document.getElementById('stage').getBoundingClientRect();
+  const vw = window.innerWidth || w, vh = window.innerHeight || h;
+  const scale = w * cam.k / 1000;
+  const sx = (o.n.x - cam.x) * scale + w / 2 + sr.left;
+  const sy = (o.n.y - cam.y) * scale + h / 2 + sr.top;
+  const rpx = o.r * scale;
+  const pw = popSize.w, ph = popSize.h;
+  const pad = 8, topSafe = topSafePx(), bottomSafe = vh - 86, gap = 14;
+  const nameGap = Math.max(24, 28 * scale);
+  const belowTop = sy + rpx + nameGap + 6;
+  const aboveTop = sy - rpx - nameGap - 6 - ph;
+  const sideTop = Math.max(topSafe, Math.min(bottomSafe - ph, sy - ph * 0.28));
+  const cands = [
+    { left: sx + rpx + gap, top: sideTop },
+    { left: sx - rpx - gap - pw, top: sideTop },
+    { left: sx - pw / 2, top: belowTop },
+    { left: sx - pw / 2, top: aboveTop }
+  ];
+  const pts = [];
+  starView.nodes.forEach(oo => {
+    if (oo === o) return;
+    pts.push({ x: (oo.n.x - cam.x) * scale + w / 2 + sr.left, y: (oo.n.y - cam.y) * scale + h / 2 + sr.top });
+  });
+  /* 候选位置都夹进安全区后统一打分：最优先盖住选中星本体的面积尽量为 0，其次少盖别的星 */
+  const core = { x0: sx - rpx - 4, y0: sy - rpx - 4, x1: sx + rpx + 4, y1: sy + rpx + 4 };
+  let pick = null;
+  for (const c of cands) {
+    const l = Math.max(pad, Math.min(vw - pad - pw, c.left));
+    const t = Math.max(topSafe, Math.min(bottomSafe - ph, c.top));
+    const selfIx = Math.max(0, Math.min(l + pw, core.x1) - Math.max(l, core.x0));
+    const selfIy = Math.max(0, Math.min(t + ph, core.y1) - Math.max(t, core.y0));
+    const selfHit = selfIx * selfIy;
+    let hit = 0;
+    for (const p of pts) if (p.x > l - 8 && p.x < l + pw + 8 && p.y > t - 8 && p.y < t + ph + 8) hit++;
+    const off = Math.abs(l - c.left) + Math.abs(t - c.top);
+    const score = selfHit * 1000 + hit * 10 + off * 0.01;
+    if (!pick || score < pick.score) pick = { left: l, top: t, hit: hit, selfHit: selfHit, score: score };
+  }
+  popPos = clampPopPos(pick.left, pick.top);
+  pop.style.left = popPos.left + 'px';
+  pop.style.top = popPos.top + 'px';
+}
+/* 导图视图里第一次弹悬浮窗：贴在当前中心牌（或所选叶子）旁边，同样夹在顶栏与屏幕内 */
+/* ============================================================
+   搜索 / 世界树导航 / 归类 / 批量 / 标签
+   ============================================================ */
+function applyQuery(fit) {
+  state.groupSel = null; state.treeSel = null;
+  state.query = (document.getElementById('q').value || '').trim();
+  document.getElementById('q-clear').classList.toggle('show', !!state.query);
+  renderWbar();
+  updateStarSelection();
+  updateSub();
+  if (fit !== false && state.query) focusMatches();
+}
+function clearQuery() {
+  const q = document.getElementById('q');
+  q.value = '';
+  state.query = ''; state.groupSel = null; state.treeSel = null;
+  document.getElementById('q-clear').classList.remove('show');
+  renderWbar(); updateStarSelection(); updateSub();
+}
+function focusMatches() {
+  const f = queryFilter();
+  if (!f) return;
+  const pts = state.nodes.filter(n => n.id !== ME && f.ids.has(n.id) && n.px != null);
+  if (!pts.length) { toast('没有匹配的' + (state.wmode ? '世界观' : '角色')); return; }
+  if (pts.length === 1) { centerNode(pts[0].id, Math.max(cam.k, 1.2)); return; }
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  pts.forEach(n => { x0 = Math.min(x0, n.px); x1 = Math.max(x1, n.px); y0 = Math.min(y0, n.py); y1 = Math.max(y1, n.py); });
+  const { w, h } = stageSize();
+  const availH = Math.max(200, h - 84), availW = Math.max(160, w - 36);
+  const pad = 150;
+  const bw = Math.max(220, (x1 - x0) + pad * 2), bh = Math.max(260, (y1 - y0) + pad * 2);
+  let k = Math.min(availW / (bw / 1000), availH / (bh / (2 * VB.baseHalf)));
+  k = Math.max(CAM_MIN, Math.min(1.9, k));
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const hh = VB.baseHalf / k;
+  const targetY = availH / 2;
+  tweenCam({ x: cx, y: cy - ((targetY / h - 0.5) * 2 * hh), k: k }, 420);
+}
+
+/* --- 世界树导航栏 --- */
+function renderWbar() {
+  const bar = document.getElementById('wbar');
+  if (!bar) return;
+  let html = '<button class="wchip wmode' + (state.wmode ? ' on' : '') + '" id="w-mode" title="看世界观之间的关系">世界关系</button>' +
+    '<span class="wsep"></span>' +
+    '<button class="wchip' + (!state.treeSel && !state.query && !state.groupSel ? ' on' : '') + '" data-all="1">全部</button>';
+  state.tree.worlds.forEach(w => {
+    const wOn = state.treeSel && state.treeSel.wid === w.id && !state.treeSel.cid;
+    html += '<button class="wchip ww' + (wOn ? ' on' : '') + '" data-wid="' + esc(w.id) + '">' + esc(w.name) + '</button>';
+    w.camps.forEach(c => {
+      const cOn = state.treeSel && state.treeSel.wid === w.id && state.treeSel.cid === c.id;
+      html += '<button class="wchip wc' + (cOn ? ' on' : '') + '" data-wid="' + esc(w.id) + '" data-cid="' + esc(c.id) + '">└ ' + esc(c.name) + '</button>';
+    });
+  });
+  if (!state.tree.worlds.length) {
+    html += '<span class="whint">还没有世界观 · 点右下角 ＋ 添世界 / 阵营</span>';
+  }
+  bar.innerHTML = html;
+}
+function setTreeFilter(wid, cid) {
+  state.query = '';
+  const q = document.getElementById('q');
+  if (q) q.value = '';
+  document.getElementById('q-clear').classList.remove('show');
+  if (!wid) {
+    state.treeSel = null; state.groupSel = null;
+  } else {
+    state.treeSel = { wid: wid, cid: cid || '' };
+    const ids = new Set();
+    if (state.wmode) {
+      ids.add('W:' + wid);
+    } else {
+      state.nodes.forEach(n => {
+        if (n.id === ME || n.isWorld) return;
+        const m = metaOf(n.id);
+        if (m.wid === wid && (!cid || m.cid === cid)) ids.add(n.id);
+      });
+    }
+    const label = cid ? campName(wid, cid) : worldName(wid);
+    state.groupSel = { ids: ids, label: label || '分组' };
+  }
+  clearMapExpand();
+  if (state.view === 'map') { state.sel = null; }
+  renderWbar(); updateStarSelection(); updateSub();
+  if (state.view === 'map') { renderMap(); return; }
+  const f = state.groupSel;
+  if (f && f.ids.size === 1) {
+    const id = Array.from(f.ids)[0];
+    if (state.nodes.some(x => x.id === id)) centerNode(id, Math.max(cam.k, 1.15));
+  } else if (f && f.ids.size > 1) focusMatches();
+}
+function switchWMode(on) {
+  state.wmode = !!on;
+  state.sel = null; state.treeSel = null; state.groupSel = null; state.query = '';
+  popHidden = false;
+  clearMapExpand();
+  const q = document.getElementById('q');
+  if (q) q.value = '';
+  document.getElementById('q-clear').classList.remove('show');
+  if (state.batch) setBatch(false);
+  layout(); buildStar(); if (state.view === 'star') fitAll(); renderMap(); updateSub(); renderStarTitles(); renderPop();
+  toast(state.wmode ? '现在看的是「世界观之间」的关系' : '回到角色关系');
+}
+function renderStarTitles() { /* 预留：标题不随模式改，副标题由 updateSub 更新 */ }
+
+/* --- 归类（按世界观分组，点「看这组」= 聚焦） --- */
+function openGroups() {
+  const box = document.getElementById('g-list');
+  const chars = charNodes().filter(n => n.id !== ME);
+  let html = state.tree.worlds.map(w => {
+    const cs = chars.filter(n => metaOf(n.id).wid === w.id);
+    const camps = w.camps.map(cp => {
+      const list = cs.filter(n => metaOf(n.id).cid === cp.id);
+      return '<span class="gcamp">' + esc(cp.name) + ' <i>' + list.length + '</i></span>';
+    }).join('');
+    const chips = cs.map(n => '<button class="gchip" data-star="' + esc(n.id) + '">' + esc(n.name) + '</button>').join('');
+    return '<div class="grow"><div class="ghead"><b>' + esc(w.name) + '</b><span>' + cs.length + ' 人</span>' +
+      '<button class="gfocus" data-wid="' + esc(w.id) + '">看这组</button></div>' +
+      (w.desc ? '<div class="gdesc">' + esc(w.desc) + '</div>' : '') +
+      '<div class="gcamps">' + (camps || '<span class="gcamp">还没有阵营</span>') + '</div>' +
+      (chips ? '<div class="gchips">' + chips + '</div>' : '<div class="gdesc">这个世界观下还没有角色</div>') + '</div>';
+  }).join('');
+  const noW = chars.filter(n => { const m = metaOf(n.id); return !m.wid || !findWorld(m.wid); });
+  if (noW.length) {
+    html += '<div class="grow"><div class="ghead"><b>未设世界观</b><span>' + noW.length + ' 人</span></div>' +
+      '<div class="gchips">' + noW.map(n => '<button class="gchip" data-star="' + esc(n.id) + '">' + esc(n.name) + '</button>').join('') + '</div></div>';
+  }
+  if (!html) html = '<div class="mempty">还没有角色</div>';
+  if (!state.tree.worlds.length) {
+    html += '<div class="gtip">还没有世界观：点右下角 ＋ →「添世界 / 阵营」创建世界和它的阵营；也可以点第二行「标签」给每个角色填。</div>';
+  }
+  box.innerHTML = html;
+  box.querySelectorAll('.gfocus').forEach(b => {
+    b.onclick = () => {
+      const wid = b.dataset.wid;
+      closeGroups();
+      if (state.wmode) { switchWMode(false); }
+      setTreeFilter(wid, '');
+      toast('只看「' + worldName(wid) + '」');
+    };
+  });
+  box.querySelectorAll('.gchip').forEach(b => {
+    b.onclick = () => {
+      const id = b.dataset.star;
+      closeGroups();
+      if (state.wmode) switchWMode(false);
+      state.sel = id;
+      updateStarSelection(); renderPop();
+      centerNode(id, Math.max(cam.k, 1.25));
+    };
+  });
+  document.getElementById('gmask').classList.add('show');
+}
+function closeGroups() { document.getElementById('gmask').classList.remove('show'); }
+
+/* --- 标签列表（给每个角色选世界观/阵营） --- */
+function openTags() {
+  const list = document.getElementById('t-list');
+  const rows = charNodes().filter(n => n.id !== ME);
+  list.innerHTML = rows.map(n => {
+    const m = metaOf(n.id);
+    const w = m.wid ? findWorld(m.wid) : null;
+    const wOpts = '<option value="">未设世界观</option>' +
+      state.tree.worlds.map(x => '<option value="' + esc(x.id) + '"' + (x.id === m.wid ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') +
+      '<option value="__new__">＋ 新建…</option>';
+    const cOpts = '<option value="">' + (w ? '未设阵营' : '—') + '</option>' +
+      (w ? w.camps.map(x => '<option value="' + esc(x.id) + '"' + (x.id === m.cid ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') +
+        '<option value="__new__">＋ 新建…</option>' : '');
+    return '<div class="trow" data-id="' + esc(n.id) + '"><span class="tn">' + esc(n.name) + '</span>' +
+      '<select class="tsel" data-f="wid">' + wOpts + '</select>' +
+      '<select class="tsel" data-f="cid"' + (w ? '' : ' disabled') + '>' + cOpts + '</select></div>';
+  }).join('') || '<div class="mempty">还没有角色</div>';
+  list.querySelectorAll('.trow').forEach(row => {
+    const id = row.dataset.id;
+    const sw = row.querySelector('select[data-f="wid"]');
+    const sc = row.querySelector('select[data-f="cid"]');
+    sw.onchange = async () => {
+      let wid = sw.value;
+      if (wid === '__new__') {
+        const name = await askText('新建世界观', '创建后直接选给这个角色。', '比如：仙侠世界');
+        if (!name) { openTags(); return; }
+        let w = findWorldByName(name);
+        if (!w) { w = addWorld(name, '', []); toast('已新建世界观「' + name + '」'); }
+        setMeta(id, { wid: w.id, cid: '' });
+      } else {
+        const cur = metaOf(id);
+        setMeta(id, { wid: wid, cid: cur.wid === wid ? cur.cid : '' });
+      }
+      afterTreeChange(); openTags();
+    };
+    sc.onchange = async () => {
+      const cur = metaOf(id);
+      if (!cur.wid) { toast('先选世界观'); openTags(); return; }
+      let cid = sc.value;
+      if (cid === '__new__') {
+        const w = findWorld(cur.wid);
+        if (!w) { openTags(); return; }
+        const name = await askText('新建阵营', '新阵营会加在世界观「' + w.name + '」下面。', '比如：天界');
+        if (!name) { openTags(); return; }
+        let cp = w.camps.find(x => x.name === name);
+        if (!cp) cp = addCamp(w.id, name, '');
+        setMeta(id, { cid: cp.id });
+      } else {
+        setMeta(id, { cid: cid });
+      }
+      afterTreeChange(); openTags();
+    };
+  });
+  document.getElementById('tmask').classList.add('show');
+}
+function closeTags() { document.getElementById('tmask').classList.remove('show'); }
+
+/* --- 批量管理 --- */
+function setBatch(on) {
+  state.batch = !!on;
+  state.checked = new Set();
+  if (state.batch) {
+    state.sel = null; state.query = ''; state.groupSel = null; state.treeSel = null;
+    const q = document.getElementById('q');
+    if (q) q.value = '';
+    document.getElementById('q-clear').classList.remove('show');
+    renderWbar();
+  }
+  document.getElementById('btn-batch').classList.toggle('on', state.batch);
+  document.getElementById('batchbar').classList.toggle('show', state.batch);
+  updateStarSelection(); renderPop(); updateSub(); updateBatchBar();
+}
+function toggleChecked(id) {
+  if (id === ME) return;
+  const n = state.nodes.find(x => x.id === id);
+  if (n && n.isWorld) return;
+  if (state.checked.has(id)) state.checked.delete(id); else state.checked.add(id);
+  updateStarSelection(); updateBatchBar();
+}
+function updateBatchBar() {
+  const el = document.getElementById('b-count');
+  if (el) el.textContent = String(state.checked.size);
+}
+function applyBatchDone(n) {
+  afterTreeChange();
+  toast('已更新 ' + n + ' 个角色');
+}
+
+/* --- 输入对话框（返回 Promise<string|null>） --- */
+function askText(title, tip, placeholder, options) {
+  return new Promise(resolve => {
+    const mask = document.getElementById('askmask');
+    document.getElementById('ask-title').textContent = title;
+    document.getElementById('ask-tip').textContent = tip || '';
+    const inp = document.getElementById('ask-input');
+    inp.value = '';
+    inp.placeholder = placeholder || '';
+    document.getElementById('ask-dl').innerHTML = (options || []).map(v => '<option value="' + esc(v) + '">').join('');
+    mask.classList.add('show');
+    setTimeout(() => { try { inp.focus(); } catch (e) {} }, 60);
+    const done = val => {
+      mask.classList.remove('show');
+      inp.onkeydown = null;
+      document.getElementById('ask-ok').onclick = null;
+      document.getElementById('ask-cancel').onclick = null;
+      document.getElementById('ask-x').onclick = null;
+      mask.onclick = null;
+      resolve(val);
+    };
+    document.getElementById('ask-ok').onclick = () => done((inp.value || '').trim());
+    document.getElementById('ask-cancel').onclick = () => done(null);
+    document.getElementById('ask-x').onclick = () => done(null);
+    mask.onclick = ev => { if (ev.target === mask) done(null); };
+    inp.onkeydown = ev => { if (ev.key === 'Enter') done((inp.value || '').trim()); };
+  });
+}
+
+/* ============================================================
+   导图：羊皮纸思维导图（角色图 / 世界观图共用）
+   ============================================================ */
+const MMG = { CW: 92, CH: 56, GAP: 13, PILL: 28, LEAF: 30, STEP: 44, BLOCK: 34, IND: 30, SPINE: 14 };
+
+function worldHomeId() {
+  /* 世界观模式下的导图默认中枢：关系最多的那个世界（没有边就取第一个世界） */
+  let best = '', bn = -1;
+  state.nodes.forEach(n => {
+    if (!n.isWorld) return;
+    const d = state.edges.filter(e => e.a === n.id || e.b === n.id).length;
+    if (d > bn) { bn = d; best = n.id; }
+  });
+  return best || ME;
+}
+/* ---------- 导图：可缩放画布 + 原地生长分支（不换中心 / 不换页） ---------- */
+const MAP_BOARD = 4000, MAP_OX = 2000, MAP_OY = 2000;
+const MAPG = { BP: 86, PILL: 24, CHILD: 132, STEP: 34, GAP: 16, BGAP: 13 };
+let mapView = { tx: 0, ty: 0, k: 1 };
+let mapContentBox = null;
+let mapLeaves = new Map();
+let mapBranches = new Map();
+let mapBaseCid = ME;
+let mapSelKey = null;
+let mapSeq = 0;
+let mapGuardUntil = 0;
+let mapTwT = 0;
+
+function mapScopeIds() {
+  if (state.wmode) return null;
+  const f = state.groupSel;
+  return (f && f.ids && f.ids.size) ? f.ids : null;
+}
+function mapScopeHome(scope) {
+  let best = null, bestDeg = -1;
+  state.nodes.forEach(n => {
+    if (!scope.has(n.id)) return;
+    let deg = 0;
+    state.edges.forEach(e => {
+      if (e.a === n.id && scope.has(e.b)) deg++;
+      else if (e.b === n.id && scope.has(e.a)) deg++;
+    });
+    if (deg > bestDeg) { bestDeg = deg; best = n; }
+  });
+  return best ? best.id : (Array.from(scope)[0] || ME);
+}
+function mapRelOf(e) {
+  const r = normRel(e.rel);
+  return state.wmode ? (r + (e.rel2 ? ' / ' + normRel(e.rel2) : '')) : r;
+}
+function mapSetBox(x0, y0, x1, y1) {
+  if (!mapContentBox) mapContentBox = { x0: x0, y0: y0, x1: x1, y1: y1 };
+  else {
+    mapContentBox.x0 = Math.min(mapContentBox.x0, x0); mapContentBox.y0 = Math.min(mapContentBox.y0, y0);
+    mapContentBox.x1 = Math.max(mapContentBox.x1, x1); mapContentBox.y1 = Math.max(mapContentBox.y1, y1);
+  }
+}
+function applyMapView() {
+  const mm = document.getElementById('mm');
+  if (mm) mm.style.transform = 'translate(' + mapView.tx.toFixed(1) + 'px,' + mapView.ty.toFixed(1) + 'px) scale(' + mapView.k.toFixed(3) + ')';
+}
+function withMapAnim(animate, fn) {
+  const mm = document.getElementById('mm');
+  if (!mm || !animate) { fn(); return; }
+  mm.classList.add('mm-glide');
+  fn();
+  clearTimeout(mapTwT);
+  mapTwT = setTimeout(() => mm.classList.remove('mm-glide'), 380);
+}
+function mapVisibleRect() {
+  const top = topSafePx() + 8;
+  return { x0: 12, y0: top, x1: (window.innerWidth || 390) - 12, y1: (window.innerHeight || 844) - 92 };
+}
+function mapFitTo(box, animate) {
+  if (!box) return;
+  const r = mapVisibleRect();
+  const bw = Math.max(80, box.x1 - box.x0), bh = Math.max(80, box.y1 - box.y0);
+  let k = Math.min((r.x1 - r.x0) / bw, (r.y1 - r.y0) / bh);
+  k = Math.max(0.24, Math.min(1.5, k));
+  const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+  const tx = (r.x0 + r.x1) / 2 - cx * k;
+  const ty = (r.y0 + r.y1) / 2 - cy * k;
+  withMapAnim(animate, () => { mapView = { tx: tx, ty: ty, k: k }; applyMapView(); });
+}
+function resetMapView(animate) {
+  if (mapContentBox) mapFitTo(mapContentBox, animate);
+}
+function mapRevealBox(x0, y0, x1, y1) {
+  const r = mapVisibleRect();
+  const sx0 = mapView.tx + x0 * mapView.k, sx1 = mapView.tx + x1 * mapView.k;
+  const sy0 = mapView.ty + y0 * mapView.k, sy1 = mapView.ty + y1 * mapView.k;
+  let dx = 0, dy = 0;
+  if (sx1 > r.x1 - 8) dx = (r.x1 - 8) - sx1;
+  else if (sx0 < r.x0 + 8) dx = (r.x0 + 8) - sx0;
+  if (sy1 > r.y1 - 8) dy = (r.y1 - 8) - sy1;
+  else if (sy0 < r.y0 + 8) dy = (r.y0 + 8) - sy0;
+  if (!dx && !dy) return;
+  withMapAnim(true, () => { mapView.tx += dx; mapView.ty += dy; applyMapView(); });
+}
+/* 导图无边界：画布可一直拖远 / 放大缩小，不设平移边框；迷路了点左下「看全图」或点中心牌回来 */
+function mapClampView() {}
+function clearMapExpand() {
+  const mm = document.getElementById('mm');
+  if (mm) {
+    mm.querySelectorAll('[data-dyn="1"]').forEach(el => el.remove());
+    mm.querySelectorAll('.mm-l.open').forEach(el => el.classList.remove('open'));
+  }
+  const svg = document.getElementById('mm-svg');
+  if (svg) svg.querySelectorAll('[data-owner]').forEach(el => el.remove());
+  mapBranches.clear();
+  Array.from(mapLeaves.keys()).forEach(k => { const v = mapLeaves.get(k); if (v && v.dyn) mapLeaves.delete(k); });
+  mapSelKey = null;
+}
+function collapseMapBranch(key) {
+  const br = mapBranches.get(key);
+  if (!br) return;
+  br.childKeys.forEach(k => {
+    collapseMapBranch(k);
+    const c = mapLeaves.get(k);
+    if (c) mapLeaves.delete(k);
+  });
+  const mm = document.getElementById('mm'), svg = document.getElementById('mm-svg');
+  if (mm) mm.querySelectorAll('[data-owner="' + key + '"]').forEach(el => el.remove());
+  if (svg) svg.querySelectorAll('[data-owner="' + key + '"]').forEach(el => el.remove());
+  mapBranches.delete(key);
+}
+
+function renderMap(animate) {
+  const mm = document.getElementById('mm');
+  if (!mm) return;
+  clearMapExpand();
+  mapLeaves = new Map();
+  mapBranches = new Map();
+  mapContentBox = null;
+  mapSelKey = null;
+  mapView = { tx: 0, ty: 0, k: 1 };
+  mm.classList.remove('mm-glide');
+  mm.style.transform = '';
+  if (state.selEl) state.selEl = null;
+
+  const scope = mapScopeIds();
+  const homeId = state.wmode ? worldHomeId() : (scope ? mapScopeHome(scope) : ME);
+  const baseId = state.nodes.some(n => n.id === homeId) ? homeId : ME;
+  mapBaseCid = baseId;
+  const c = state.nodes.find(n => n.id === baseId) || state.me;
+  const mine = state.edges.filter(e => {
+    if (e.a !== baseId && e.b !== baseId) return false;
+    if (scope) { const oid = e.a === baseId ? e.b : e.a; return scope.has(oid); }
+    return true;
+  });
+
+  const groups = [];
+  const gmap = new Map();
+  mine.forEach(e => {
+    const otherId = e.a === baseId ? e.b : e.a;
+    const other = state.nodes.find(n => n.id === otherId);
+    if (!other) return;
+    const rel = mapRelOf(e);
+    if (!gmap.has(rel)) { const g = { rel: rel, items: [] }; gmap.set(rel, g); groups.push(g); }
+    gmap.get(rel).items.push(other);
+  });
+  groups.sort((a, b) => b.items.length - a.items.length);
+
+  const W = Math.max(300, Math.min(380, (window.innerWidth || 390) - 34));
+  const colW = Math.max(92, (W - MMG.CW - MMG.GAP * 2) / 2);
+  const CV = MMG.CW, CH = MMG.CH;
+  const hOf = g => MMG.PILL + 12 + g.items.length * MMG.STEP - (MMG.STEP - MMG.LEAF);
+  const sideH = list => list.reduce((s, g, i) => s + hOf(g) + (i ? MMG.BLOCK : 0), 0);
+  const L = [], R = [];
+  let lh = 0, rh = 0;
+  groups.forEach(g => {
+    if (lh <= rh) { L.push(g); lh = sideH(L); }
+    else { R.push(g); rh = sideH(R); }
+  });
+
+  const out = [], lines = [];
+  mapSetBox(MAP_OX - CV / 2, MAP_OY - CH / 2, MAP_OX + CV / 2, MAP_OY + CH / 2);
+  const leafW = colW - MMG.IND;
+  const drawSide = (list, dir) => {
+    if (!list.length) return;
+    const sideTotal = sideH(list);
+    let y = -sideTotal / 2;
+    const colLeft = dir === 'R' ? (CV / 2 + MMG.GAP) : -(CV / 2 + MMG.GAP + colW);
+    const colRight = colLeft + colW;
+    const leafRelLeft = dir === 'R' ? colLeft + MMG.IND : colLeft;
+    const spineX = dir === 'R' ? colLeft + MMG.SPINE : colRight - MMG.SPINE;
+
+    list.forEach(g => {
+      const pillTop = y, pillCy = pillTop + MMG.PILL / 2;
+      const pw = Math.min(colW, 26 + g.rel.length * 12 + g.items.length * 9);
+      const pillLeft = dir === 'R' ? colLeft : colRight - pw;
+      out.push('<div class="mm-p" style="left:' + (MAP_OX + pillLeft) + 'px;top:' + (MAP_OY + pillTop) + 'px;width:' + pw +
+               'px;height:' + MMG.PILL + 'px">' + esc(g.rel) + '<i>' + g.items.length + '</i></div>');
+      const x1 = dir === 'R' ? CV / 2 : -CV / 2;
+      const x2 = dir === 'R' ? pillLeft : colRight;
+      const dd = (x2 - x1) * 0.5;
+      lines.push('<path d="M' + (MAP_OX + x1) + ' ' + MAP_OY + 'C' + (MAP_OX + x1 + dd) + ' ' + MAP_OY + ' ' +
+        (MAP_OX + x2 - dd) + ' ' + (MAP_OY + pillCy) + ' ' + (MAP_OX + x2) + ' ' + (MAP_OY + pillCy) + '"/>');
+      const lastCy = pillTop + MMG.PILL + 12 + (g.items.length - 1) * MMG.STEP + MMG.LEAF / 2;
+      lines.push('<path d="M' + (MAP_OX + spineX) + ' ' + (MAP_OY + pillTop + MMG.PILL) + 'V' + (MAP_OY + lastCy) + '"/>');
+
+      g.items.forEach((it, i) => {
+        const lt = pillTop + MMG.PILL + 12 + i * MMG.STEP;
+        const lcy = lt + MMG.LEAF / 2;
+        lines.push('<path d="M' + (MAP_OX + spineX) + ' ' + (MAP_OY + lcy) + 'H' + (MAP_OX + (dir === 'R' ? leafRelLeft : leafRelLeft + leafW)) + '"/>');
+        const peers = state.edges.filter(e => (e.a === it.id || e.b === it.id) && e.a !== baseId && e.b !== baseId).length;
+        const key = 'b_' + it.id;
+        const lx = MAP_OX + leafRelLeft, ly = MAP_OY + lt;
+        out.push('<div class="mm-l' + (it.extra ? ' extra' : '') + (it.id === baseId ? ' sel' : '') + (dir === 'L' ? ' rev' : '') +
+          '" data-id="' + esc(it.id) + '" data-key="' + esc(key) + '" data-side="' + dir + '" style="left:' + lx + 'px;top:' + ly +
+          'px;width:' + leafW + 'px;height:' + MMG.LEAF + 'px"><span class="nm">' + esc(it.name) + '</span>' +
+          (peers ? '<span class="pc">' + peers + '</span>' : '') +
+          '<span class="sg">' + starGlyphSVG(10) + '</span></div>');
+        mapLeaves.set(key, { key: key, id: it.id, side: dir, x: lx, y: ly, w: leafW, h: MMG.LEAF, parentId: baseId, parentKey: null, dyn: false });
+        mapSetBox(lx, ly, lx + leafW, ly + MMG.LEAF);
+      });
+      y += hOf(g) + MMG.BLOCK;
+    });
+  };
+  drawSide(L, 'L');
+  drawSide(R, 'R');
+
+  out.push('<div class="mm-c" data-id="' + esc(c.id) + '" style="left:' + (MAP_OX - CV / 2) + 'px;top:' + (MAP_OY - CH / 2) + 'px;width:' + CV +
+    'px;height:' + CH + 'px"><b>' + esc(c.name) + '</b><span>' + mine.length +
+    (state.wmode ? ' 条世界关系' : (scope ? ' 条组内关系' : ' 条关系')) + '</span></div>');
+
+  if (!mine.length) {
+    out.push('<div class="mm-tip" style="position:absolute;left:' + (MAP_OX - 140) + 'px;top:' + (MAP_OY + CH / 2 + 16) +
+      'px;width:280px;text-align:center;">' + (state.wmode
+        ? (c && c.isWorld ? '这个世界观还没有与其他世界观相连的关系。<br>点任意世界继续探索，或点右下角 ＋ 添一个世界。' : '还没有世界观。<br>点右下角 ＋ 添一个世界，再来看看世界之间的关系。')
+        : (scope ? '「' + esc(state.groupSel.label) + '」里还没有角色之间的关系。<br>点上面「全部」看所有角色。'
+          : '这颗星还没有连任何关系。<br>切到「星图」看看，或用右下角的加号添一颗。')) + '</div>');
+  }
+
+  mm.classList.remove('mm-grow');
+  mm.innerHTML = '<svg id="mm-svg" class="mm-lines" width="' + MAP_BOARD + '" height="' + MAP_BOARD +
+    '" viewBox="0 0 ' + MAP_BOARD + ' ' + MAP_BOARD + '">' + lines.join('') + '</svg>' + out.join('');
+  if (animate === true) {
+    void mm.offsetWidth;
+    mm.classList.add('mm-grow');
+  }
+  const home = document.getElementById('mm-home');
+  if (home) {
+    home.classList.add('show');
+    if (home.lastChild && home.lastChild.nodeType === 3) home.lastChild.textContent = '看全图';
+  }
+  resetMapView(false);
+}
+
+/* 当前所有「已展开过」的角色 id（不管是在中心旁还是子分支里展开的），用于阻止同一个角色重复展开 */
+function mapExpandedIds() {
+  const s = new Set();
+  mapBranches.forEach((br, k) => { const lf = mapLeaves.get(k); if (lf && lf.id) s.add(lf.id); });
+  return s;
+}
+/* 当前画布上所有占位盒子（中心牌 / 关系 pill / 角色叶 / 空状态提示），用于新分支找空白处不重叠 */
+function mapObstacleBoxes(excludeEl) {
+  const out = [];
+  const mm = document.getElementById('mm');
+  if (!mm) return out;
+  mm.querySelectorAll('.mm-c, .mm-p, .mm-l, .mm-tip').forEach(el => {
+    if (el === excludeEl) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    if (!w || !h) return;
+    out.push({ x0: el.offsetLeft, y0: el.offsetTop, x1: el.offsetLeft + w, y1: el.offsetTop + h });
+  });
+  return out;
+}
+/* 给新分支找一块不压到任何已有节点 / 分支的空白：先在理想位置上下让位，仍不行再沿外侧一档档挪远 */
+function mapFindBranchSpot(idealX, idealY, bw, bh, dir, excludeEl) {
+  const raw = mapObstacleBoxes(excludeEl);
+  const M = 10;
+  const obs = raw.map(b => ({ x0: b.x0 - M, y0: b.y0 - M, x1: b.x1 + M, y1: b.y1 + M }));
+  const hit = (x, y) => {
+    const x1 = x + bw, y1 = y + bh;
+    for (let i = 0; i < obs.length; i++) {
+      const o = obs[i];
+      if (x < o.x1 && x1 > o.x0 && y < o.y1 && y1 > o.y0) return true;
+    }
+    return false;
+  };
+  const STEP_Y = 16, MAX_UP = 54, RINGS = 5;
+  for (let ring = 0; ring <= RINGS; ring++) {
+    const x0 = idealX + dir * ring * (bw + 26);
+    for (let i = 0; i <= MAX_UP; i++) {
+      const offs = i === 0 ? [0] : [i * STEP_Y, -i * STEP_Y];
+      for (let k = 0; k < offs.length; k++) {
+        const y0 = idealY + offs[k];
+        if (!hit(x0, y0)) return { x: x0, y: y0 };
+      }
+    }
+  }
+  return { x: idealX, y: idealY };
+}
+/* 保存 / 还原当前展开状态（改完关系重建导图后把已长出的分支原样接回来，不丢展开） */
+function snapshotMapExpand() {
+  const out = [];
+  mapBranches.forEach((br, key) => {
+    const lf = mapLeaves.get(key);
+    if (lf) out.push({ id: lf.id, pid: lf.parentId, base: !lf.parentKey });
+  });
+  return out;
+}
+function restoreMapExpand(snap) {
+  if (!snap || !snap.length || state.view !== 'map') return;
+  snap.forEach(p => {
+    const mm = document.getElementById('mm');
+    if (!mm) return;
+    const el = p.base
+      ? mm.querySelector('.mm-l[data-key="b_' + p.id + '"]')
+      : mm.querySelector('.mm-l.mm-child[data-id="' + p.id + '"][data-pid="' + p.pid + '"]');
+    if (!el) return;
+    const key = el.dataset.key, leaf = mapLeaves.get(key);
+    if (!leaf || mapBranches.has(key)) return;
+    if (growMapBranch(key, leaf, el)) el.classList.add('open');
+  });
+}
+/* 点「已展开过的角色」子叶：不重复长分支，直接弹出关系选择，就地设置它和「展开它的那个角色」的关系 */
+function askMapRelation(aId, bId) {
+  return new Promise(resolve => {
+    const a = state.nodes.find(x => x.id === aId), b = state.nodes.find(x => x.id === bId);
+    if (!a || !b || aId === bId) { resolve(null); return; }
+    const mask = document.getElementById('relmask');
+    const cur = relBetween(aId, bId);
+    document.getElementById('rel-title').textContent = '设置关系';
+    document.getElementById('rel-tip').textContent =
+      '「' + a.name + '」与「' + (b.id === ME ? '你' : b.name) + '」的关系（点一下即生效；选「无」= 断开）';
+    const wrap = document.getElementById('rel-opts');
+    wrap.innerHTML = REL_TYPES.map(r =>
+      '<button type="button" data-r="' + esc(r) + '"' + (r === cur ? ' class="on"' : '') + '>' + esc(r) + '</button>').join('');
+    mask.classList.add('show');
+    const done = val => {
+      mask.classList.remove('show');
+      wrap.onclick = null;
+      document.getElementById('rel-x').onclick = null;
+      document.getElementById('rel-cancel').onclick = null;
+      mask.onclick = null;
+      resolve(val);
+    };
+    wrap.onclick = ev => {
+      const btn = ev.target.closest('button[data-r]');
+      if (btn) done(btn.dataset.r);
+    };
+    document.getElementById('rel-cancel').onclick = () => done(null);
+    document.getElementById('rel-x').onclick = () => done(null);
+    mask.onclick = ev => { if (ev.target === mask) done(null); };
+  });
+}
+async function mapRelEdit(aId, bId) {
+  const val = await askMapRelation(aId, bId);
+  if (val == null) return;
+  const a = state.nodes.find(x => x.id === aId), b = state.nodes.find(x => x.id === bId);
+  const an = a ? a.name : '', bn = b ? (b.id === ME ? '你' : b.name) : '';
+  const snap = snapshotMapExpand();
+  const keepSel = state.sel;
+  await saveRelation(aId, bId, val);
+  restoreMapExpand(snap);
+  state.sel = keepSel;
+  if (state.view === 'map') renderPop();
+  toast('已设置「' + an + '」与「' + bn + '」：' + val);
+}
+
+/* 点叶子：不换中心、不重排整张图 —— 从它外侧空白处长出新分支；再点一次收回 */
+function growMapBranch(key, leaf, leafEl) {
+  const node = state.nodes.find(n => n.id === leaf.id);
+  if (!node) return false;
+  const gmap = new Map();
+  state.edges.forEach(e => {
+    if (e.a !== leaf.id && e.b !== leaf.id) return;
+    const oid = e.a === leaf.id ? e.b : e.a;
+    if (oid === leaf.id || oid === leaf.parentId) return;
+    const other = state.nodes.find(n => n.id === oid);
+    if (!other) return;
+    const rel = mapRelOf(e);
+    if (!gmap.has(rel)) gmap.set(rel, []);
+    if (!gmap.get(rel).some(x => x.id === other.id)) gmap.get(rel).push(other);
+  });
+  const groups = Array.from(gmap.entries()).map(pair => ({ rel: pair[0], items: pair[1] }));
+  if (!groups.length) { toast('「' + (node.name || '') + '」没有更多可展开的关系'); return false; }
+
+  const mm = document.getElementById('mm');
+  const svg = document.getElementById('mm-svg');
+  if (!mm || !svg) return false;
+  const NS = 'http://www.w3.org/2000/svg';
+  const BP = MAPG.BP, PILL = MAPG.PILL, CW = MAPG.CHILD, LH = MMG.LEAF, STEP = MAPG.STEP;
+  const expandedSet = mapExpandedIds();
+  const side = leaf.side || 'R';
+  const dir = side === 'R' ? 1 : -1;
+  const ax = side === 'R' ? leaf.x + leaf.w : leaf.x;
+  const ay = leaf.y + leaf.h / 2;
+  const hOfG = g => PILL + 8 + g.items.length * STEP;
+  const totalH = groups.reduce((s, g, i) => s + hOfG(g) + (i ? MAPG.BGAP : 0), 0);
+  /* 先挑空白处：理想位置贴叶子外侧，若会压到已有分支就上下让位、再往外侧挪，保证两个分支不叠在一起 */
+  const branchW = BP + 18 + CW;
+  const idealX = dir > 0 ? ax + MAPG.GAP : ax - MAPG.GAP - branchW;
+  const idealY = ay - totalH / 2;
+  const spot = mapFindBranchSpot(idealX, idealY, branchW, totalH, dir, leafEl);
+  const boxLeft = spot.x, boxTop = spot.y;
+  const pillLeft = dir > 0 ? boxLeft : boxLeft + CW + 18;
+  const childLeft = dir > 0 ? boxLeft + BP + 18 : boxLeft;
+  let gy = boxTop;
+  const childKeys = [];
+  const newBox = { x0: leaf.x, y0: leaf.y, x1: leaf.x + leaf.w, y1: leaf.y + leaf.h };
+  const growBox = (x, y, w, h) => {
+    newBox.x0 = Math.min(newBox.x0, x); newBox.y0 = Math.min(newBox.y0, y);
+    newBox.x1 = Math.max(newBox.x1, x + w); newBox.y1 = Math.max(newBox.y1, y + h);
+    mapSetBox(x, y, x + w, y + h);
+  };
+  const addPath = d => {
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', d);
+    p.setAttribute('data-owner', key);
+    p.setAttribute('pathLength', '1');
+    p.setAttribute('class', 'mm-newline');
+    svg.appendChild(p);
+  };
+
+  groups.forEach(g => {
+    const top = gy, pillCy = top + PILL / 2;
+    const thick = hOfG(g);
+    const pill = document.createElement('div');
+    pill.className = 'mm-p mm-new';
+    pill.dataset.owner = key;
+    pill.dataset.dyn = '1';
+    pill.style.cssText = 'left:' + pillLeft + 'px;top:' + top + 'px;width:' + BP + 'px;height:' + PILL +
+      'px;font-size:9.5px;letter-spacing:.05em;--gx:' + (ax - (pillLeft + BP / 2)).toFixed(1) + 'px;--gy:' + (ay - pillCy).toFixed(1) + 'px;';
+    pill.innerHTML = esc(g.rel) + '<i>' + g.items.length + '</i>';
+    mm.appendChild(pill);
+    growBox(pillLeft, top, BP, PILL);
+    const pxEdge = dir > 0 ? pillLeft : pillLeft + BP;
+    addPath('M' + ax + ' ' + ay + 'C' + (ax + dir * 34) + ' ' + ay + ' ' + (pxEdge - dir * 28) + ' ' + pillCy + ' ' + pxEdge + ' ' + pillCy);
+
+    const cys = [];
+    const spX = dir > 0 ? pillLeft + BP + 8 : pillLeft - 8;
+    g.items.forEach((it, i) => {
+      const cy = top + PILL + 8 + i * STEP + LH / 2;
+      const lt = top + PILL + 8 + i * STEP;
+      cys.push(cy);
+      const newKey = 'g' + (++mapSeq);
+      const el = document.createElement('div');
+      const already = expandedSet.has(it.id) && it.id !== leaf.id;
+      el.className = 'mm-l mm-child mm-new' + (it.extra ? ' extra' : '') + (dir < 0 ? ' rev' : '') + (already ? ' lnk' : '');
+      el.dataset.id = it.id;
+      el.dataset.key = newKey;
+      el.dataset.side = side;
+      el.dataset.owner = key;
+      el.dataset.pid = leaf.id;
+      el.dataset.dyn = '1';
+      if (already) el.title = '「' + it.name + '」已在别处展开过 · 点它直接设置与「' + (node.name || '') + '」的关系';
+      const peers = state.edges.filter(e => (e.a === it.id || e.b === it.id) && e.a !== leaf.id && e.b !== leaf.id).length;
+      el.style.cssText = 'left:' + childLeft + 'px;top:' + lt + 'px;width:' + CW + 'px;height:' + LH +
+        'px;--gx:' + (ax - (childLeft + CW / 2)).toFixed(1) + 'px;--gy:' + (ay - cy).toFixed(1) + 'px;';
+      el.innerHTML = '<span class="nm">' + esc(it.name) + '</span>' +
+        (peers ? '<span class="pc">' + peers + '</span>' : '') + '<span class="sg">' + starGlyphSVG(10) + '</span>';
+      mm.appendChild(el);
+      mapLeaves.set(newKey, { key: newKey, id: it.id, side: side, x: childLeft, y: lt, w: CW, h: LH, parentId: leaf.id, parentKey: key, dyn: true });
+      childKeys.push(newKey);
+      growBox(childLeft, lt, CW, LH);
+    });
+    addPath('M' + (dir > 0 ? pillLeft + BP : pillLeft) + ' ' + pillCy + 'H' + spX);
+    if (cys.length > 1) addPath('M' + spX + ' ' + cys[0] + 'V' + cys[cys.length - 1]);
+    g.items.forEach((it, i) => {
+      addPath('M' + spX + ' ' + cys[i] + 'H' + (dir > 0 ? childLeft : childLeft + CW));
+    });
+    gy += thick + MAPG.BGAP;
+  });
+
+  mapBranches.set(key, { childKeys: childKeys });
+  /* 保持当前缩放（文字可读），画布轻滑到「点中的叶子 + 新长出的分支」都在屏内；想回全图点左下「看全图」 */
+  mapRevealBox(newBox.x0, newBox.y0, newBox.x1, newBox.y1);
+  return true;
+}
+
+function mapLeafClick(el) {
+  if (state.batch || performance.now() < mapGuardUntil) return;
+  const key = el.dataset.key, id = el.dataset.id;
+  const leaf = mapLeaves.get(key);
+  if (!leaf || !id) return;
+  const popEl = document.getElementById('spop');
+  const wasShown = popEl.classList.contains('show');
+  state.sel = id;
+  state.selEl = el;
+  mapSelKey = key;
+  popHidden = false;
+  document.querySelectorAll('#mm .mm-l.open').forEach(x => { if (x !== el) x.classList.remove('open'); });
+  /* 点一下给叶子一点轻弹反馈 */
+  el.classList.remove('tap'); void el.offsetWidth; el.classList.add('tap');
+  setTimeout(() => el.classList.remove('tap'), 520);
+  let relMode = false;
+  if (mapBranches.has(key)) {
+    collapseMapBranch(key);
+    el.classList.remove('open');
+  } else if (leaf.parentId && leaf.parentId !== leaf.id && mapExpandedIds().has(id)) {
+    /* 这个角色已经在别处展开过：子分支里不再重复长分支，点击直接设置它与「展开它的角色」的关系 */
+    relMode = true;
+    mapRelEdit(id, leaf.parentId);
+  } else {
+    if (growMapBranch(key, leaf, el)) el.classList.add('open');
+  }
+  renderPop();
+  updateSub();
+  if (relMode) return;
+  /* 新开的小窗等画布滑动停稳后再贴到叶子旁；已开的窗口保持原位 */
+  if (!wasShown && popEl.classList.contains('show')) {
+    setTimeout(() => {
+      if (state.view === 'map' && state.sel === id && popEl.classList.contains('show') && !popUserPlaced) {
+        popPos = null; positionPopMap(popEl);
+      }
+    }, 390);
+  }
+}
+
+function positionPopMap(pop) {
+  const pw = popSize.w, ph = popSize.h;
+  const mm = document.getElementById('mm');
+  let target = (state.selEl && state.selEl.isConnected) ? state.selEl : null;
+  if (!target && mm) {
+    target = mm.querySelector('.mm-l[data-id="' + String(state.sel).replace(/"/g, '') + '"]') || mm.querySelector('.mm-c');
+  }
+  const vw = window.innerWidth || 390, vh = window.innerHeight || 844;
+  const pad = 8, topSafe = topSafePx(), bottomSafe = vh - 86, gap = 10;
+  let left = Math.round((vw - pw) / 2), top = topSafe + 16;
+  if (target) {
+    const r = target.getBoundingClientRect();
+    const raw = [
+      { left: r.right + gap, top: r.top - 6 },
+      { left: r.left - gap - pw, top: r.top - 6 },
+      { left: r.left, top: r.bottom + gap },
+      { left: r.left, top: r.top - gap - ph }
+    ];
+    const scored = raw.map(c => {
+      const l = Math.max(pad, Math.min(vw - pad - pw, c.left));
+      const t = Math.max(topSafe, Math.min(bottomSafe - ph, c.top));
+      const ix = Math.max(0, Math.min(l + pw, r.right) - Math.max(l, r.left));
+      const iy = Math.max(0, Math.min(t + ph, r.bottom) - Math.max(t, r.top));
+      return { l: l, t: t, overlap: ix * iy, off: Math.abs(l - c.left) + Math.abs(t - c.top) };
+    }).sort((a, b) => (a.overlap - b.overlap) || (a.off - b.off));
+    left = scored[0].l; top = scored[0].t;
+  }
+  popPos = clampPopPos(left, top);
+  pop.style.left = popPos.left + 'px';
+  pop.style.top = popPos.top + 'px';
+}
+
+/* ---------- 导图画布：单指拖动 / 双指捏合 / 滚轮缩放 / 点叶子生长 ---------- */
+const mapWrapEl = document.getElementById('map-wrap');
+const mapPtrs = new Map();
+let mapPan = null, mapPinch = null, mapMoved = false;
+
+mapWrapEl.addEventListener('pointerdown', ev => {
+  if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+  mapPtrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (mapPtrs.size === 1) {
+    mapPan = { x: ev.clientX, y: ev.clientY, tx: mapView.tx, ty: mapView.ty };
+    mapPinch = null; mapMoved = false;
+    const mm = document.getElementById('mm');
+    if (mm) mm.classList.remove('mm-glide');
+  } else if (mapPtrs.size === 2) {
+    const pts = Array.from(mapPtrs.values()), a = pts[0], b = pts[1];
+    const r = mapWrapEl.getBoundingClientRect();
+    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+    mapPinch = {
+      d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, k0: mapView.k,
+      lx: (mx - mapView.tx) / mapView.k, ly: (my - mapView.ty) / mapView.k
+    };
+    mapMoved = true;
+    const mm = document.getElementById('mm');
+    if (mm) mm.classList.remove('mm-glide');
+  }
+});
+window.addEventListener('pointermove', ev => {
+  if (!mapPtrs.has(ev.pointerId)) return;
+  mapPtrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+  if (mapPtrs.size >= 2 && mapPinch) {
+    const pts = Array.from(mapPtrs.values()), a = pts[0], b = pts[1];
+    const r = mapWrapEl.getBoundingClientRect();
+    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+    const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const nk = Math.max(0.24, Math.min(2.6, mapPinch.k0 * d / mapPinch.d0));
+    mapView.k = nk;
+    mapView.tx = mx - mapPinch.lx * nk;
+    mapView.ty = my - mapPinch.ly * nk;
+    mapClampView(); applyMapView();
+  } else if (mapPtrs.size === 1 && mapPan) {
+    const dx = ev.clientX - mapPan.x, dy = ev.clientY - mapPan.y;
+    if (!mapMoved && Math.hypot(dx, dy) > 7) mapMoved = true;
+    if (mapMoved) {
+      mapView.tx = mapPan.tx + dx; mapView.ty = mapPan.ty + dy;
+      mapClampView(); applyMapView();
+    }
+  }
+});
+function mapEndPointer(ev) {
+  if (!mapPtrs.has(ev.pointerId)) return;
+  mapPtrs.delete(ev.pointerId);
+  if (mapPtrs.size === 1) {
+    const p = Array.from(mapPtrs.values())[0];
+    mapPan = { x: p.x, y: p.y, tx: mapView.tx, ty: mapView.ty };
+    mapPinch = null;
+    mapMoved = true;
+  } else if (mapPtrs.size === 0) {
+    if (mapMoved) mapGuardUntil = performance.now() + 180;
+    mapPan = null; mapPinch = null;
+  }
+}
+window.addEventListener('pointerup', mapEndPointer);
+window.addEventListener('pointercancel', mapEndPointer);
+mapWrapEl.addEventListener('wheel', ev => {
+  ev.preventDefault();
+  const r = mapWrapEl.getBoundingClientRect();
+  const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+  const lx = (mx - mapView.tx) / mapView.k, ly = (my - mapView.ty) / mapView.k;
+  const factor = Math.exp(-(ev.deltaY || 0) * 0.0012);
+  const nk = Math.max(0.24, Math.min(2.6, mapView.k * factor));
+  mapView.k = nk;
+  mapView.tx = mx - lx * nk;
+  mapView.ty = my - ly * nk;
+  mapClampView(); applyMapView();
+}, { passive: false });
+
+document.getElementById('mm').addEventListener('click', ev => {
+  if (performance.now() < mapGuardUntil) return;
+  /* 点中心牌：轻弹一下并滑回整张全图（迷路/放大后的快捷返回） */
+  const c = ev.target.closest('.mm-c');
+  if (c) {
+    ev.stopPropagation();
+    c.classList.remove('tap'); void c.offsetWidth; c.classList.add('tap');
+    setTimeout(() => c.classList.remove('tap'), 520);
+    resetMapView(true);
+    return;
+  }
+  const leaf = ev.target.closest('.mm-l');
+  if (!leaf) return;
+  ev.stopPropagation();
+  mapLeafClick(leaf);
+});
+
+function starGlyphSVG(size) {
+  return '<svg viewBox="-10 -10 20 20" width="' + size + '" height="' + size + '" fill="none" stroke="currentColor" ' +
+    'stroke-width="1.1" stroke-linejoin="round"><path d="M0,-8 L1.6,-1.6 L8,0 L1.6,1.6 L0,8 L-1.6,1.6 L-8,0 L-1.6,-1.6 Z"/></svg>';
+}
+
+/* 选中：星图上亮线 + 星旁悬浮小窗；导图里点是钻取
+   悬浮小窗打开时再点同一颗星不收起（保持打开，只有右上角 X 才关） */
+function starRipple(o) {
+  if (!o || !o.g) return;
+  const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  c.setAttribute('class', 'sel-pulse');
+  c.setAttribute('r', ((o.r || 14) + 8).toFixed(1));
+  o.g.appendChild(c);
+  setTimeout(() => { try { c.remove(); } catch (e) {} }, 820);
+}
+function select(id) {
+  if (state.batch) return;
+  if (state.view !== 'star') return;
+  /* 选中：亮关系 + 弹窗；镜头不动，整片星盘旋转着把这颗星送到正中 */
+  state.sel = id; popHidden = false;
+  updateStarSelection(); renderPop();
+  starRipple(starView.nodes && starView.nodes.find(o => o.n.id === id));
+  flyToStar(id);
+}
+
+/* ============================================================
+   星等权重弹窗
+   ============================================================ */
+function openWeights() {
+  const list = document.getElementById('w-list');
+  const rows = charNodes().filter(n => n.id !== ME);
+  list.innerHTML = rows.map(n => {
+    const cnt = state.counts ? (state.counts[n.id] || 0) : 0;
+    const w = weightOf(n.id);
+    const meta = n.extra ? '仅星图'
+      : (isDemo() ? ('示例聊天 ' + cnt + ' 条') : (cnt ? '聊天 ' + cnt + ' 条' : '暂无聊天'));
+    return '<div class="wrow" data-id="' + esc(n.id) + '">' +
+      '<div class="wmeta"><span class="wname">' + esc(n.name) + '</span><span class="wcnt">' + meta + '</span>' +
+      '<span class="wval">' + w.toFixed(2) + '×</span>' +
+      (n.extra ? '<button class="wdel" data-del="' + esc(n.id) + '">移除</button>' : '') + '</div>' +
+      '<input type="range" min="0.4" max="2.6" step="0.05" value="' + w.toFixed(2) + '" aria-label="' + esc(n.name) + ' 星等权重">' +
+      '</div>';
+  }).join('') || '<div class="mempty">还没有角色</div>';
+  list.querySelectorAll('.wrow').forEach(row => {
+    const id = row.dataset.id;
+    const inp = row.querySelector('input[type=range]');
+    const val = row.querySelector('.wval');
+    inp.oninput = () => {
+      setWeight(id, parseFloat(inp.value));
+      val.textContent = weightOf(id).toFixed(2) + '×';
+      applyStarVisuals();
+      updateStarSelection();
+    };
+  });
+  list.querySelectorAll('[data-del]').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.del;
+      const n = state.nodes.find(x => x.id === id) || charNodes().find(x => x.id === id);
+      if (!confirm('从星图移除「' + (n ? n.name : '') + '」？（不影响聊天与关系网）')) return;
+      state.extra = state.extra.filter(x => x.id !== id);
+      saveExtra();
+      if (state.meta[id]) { delete state.meta[id]; saveMeta(); }
+      if (state.sel === id) { state.sel = null; popPos = null; }
+      if (state.wmode) { layout(); buildStar(); renderMap(); }
+      else { layout(); buildStar(); renderMap(); }
+      updateSub(); renderWbar(); renderPop(); openWeights();
+    };
+  });
+  document.getElementById('wmask').classList.add('show');
+}
+function closeWeights() { document.getElementById('wmask').classList.remove('show'); }
+
+/* ============================================================
+   加号（添星 / 添世界·阵营）
+   ============================================================ */
+function switchSheetTab(tab) {
+  document.querySelectorAll('.sh-tab').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  document.getElementById('tab-star').style.display = tab === 'star' ? '' : 'none';
+  document.getElementById('tab-world').style.display = tab === 'world' ? '' : 'none';
+}
+function fillCampOptions(wid, sel, cur) {
+  if (!sel) return;
+  const w = wid ? findWorld(wid) : null;
+  sel.innerHTML = '<option value="">未设阵营</option>' +
+    (w ? w.camps.map(c => '<option value="' + esc(c.id) + '"' + (c.id === cur ? ' selected' : '') + '>' + esc(c.name) + '</option>').join('') : '');
+  sel.disabled = !w;
+}
+function addCampRow(name, desc) {
+  const box = document.getElementById('w-camps');
+  const div = document.createElement('div');
+  div.className = 'wc-row';
+  div.innerHTML = '<input class="wc-name" maxlength="16" placeholder="阵营名，如 天界" value="' + esc(name || '') + '">' +
+    '<input class="wc-desc" maxlength="' + CHAR_DESC_LIMIT + '" placeholder="一句话简述（选填）" value="' + esc(desc || '') + '">' +
+    '<button class="wc-del" type="button" aria-label="删掉这一行">×</button>';
+  div.querySelector('.wc-del').onclick = () => {
+    if (box.children.length > 1) div.remove();
+    else div.querySelectorAll('input').forEach(i => { i.value = ''; });
+  };
+  box.appendChild(div);
+}
+function openSheet() {
+  /* 添星 tab */
+  const nameEl = document.getElementById('f-name');
+  const relEl = document.getElementById('f-rel');
+  const peerEl = document.getElementById('f-peer');
+  const peerRelEl = document.getElementById('f-peerrel');
+  const wSel = document.getElementById('f-world');
+  const cSel = document.getElementById('f-camp');
+  nameEl.value = '';
+  wSel.innerHTML = '<option value="">未设世界观</option>' +
+    state.tree.worlds.map(w => '<option value="' + esc(w.id) + '">' + esc(w.name) + '</option>').join('');
+  wSel.value = '';
+  fillCampOptions('', cSel, '');
+  relEl.innerHTML = REL_TYPES.map(r => '<option value="' + r + '">' + r + '</option>').join('');
+  relEl.value = '朋友';
+  const others = charNodes().filter(n => n.id !== ME);
+  peerEl.innerHTML = '<option value="">— 不设 —</option>' +
+    others.map(n => '<option value="' + n.id + '">' + esc(n.name) + '</option>').join('');
+  peerRelEl.innerHTML = REL_TYPES.map(r => '<option value="' + r + '">' + r + '</option>').join('');
+  peerRelEl.value = '朋友';
+  /* 添世界 tab */
+  document.getElementById('w-name').value = '';
+  const wd = document.getElementById('w-desc');
+  const lim = descLimit();
+  wd.maxLength = lim;
+  wd.value = '';
+  wd.placeholder = '写下这个世界的简单概述（最多 ' + lim + ' 字）';
+  document.getElementById('w-desc-lab').textContent = '世界观概述（选填，最多 ' + lim + ' 字）';
+  document.getElementById('w-camps').innerHTML = '';
+  addCampRow('', '');
+  switchSheetTab('star');
+  document.getElementById('sheet-mask').classList.add('show');
+  setTimeout(() => { try { nameEl.focus(); } catch (e) {} }, 120);
+}
+function closeSheet() { document.getElementById('sheet-mask').classList.remove('show'); }
+function saveNew() {
+  const name = (document.getElementById('f-name').value || '').trim();
+  if (!name) { alert('先给 TA 起个名字'); return; }
+  const rel = document.getElementById('f-rel').value;
+  const peer = document.getElementById('f-peer').value;
+  const peerRel = document.getElementById('f-peerrel').value;
+  const wid = document.getElementById('f-world').value;
+  const cid = document.getElementById('f-camp').value;
+  const id = 'x_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const item = { id: id, name: name, relation: rel, peerRelations: {} };
+  if (peer) item.peerRelations[peer] = peerRel;
+  state.extra.push(item);
+  saveExtra();
+  if (wid || cid) setMeta(id, { wid: wid, cid: wid ? cid : '' });
+  closeSheet();
+  if (state.wmode) {
+    state.wmode = false; state.sel = null; state.treeSel = null; state.groupSel = null;
+    renderWbar();
+  }
+  layout(); state.sel = id; buildStar(); renderMap(); updateSub(); updateStarSelection(); renderPop();
+  centerNode(id, Math.max(cam.k, 1.25));
+}
+function afterTreeAdd() {
+  if (state.wmode) { layout(); buildStar(); fitAll(); renderMap(); }
+  updateStarSelection(); updateSub(); renderWbar(); renderPop();
+}
+function saveNewWorld() {
+  const name = (document.getElementById('w-name').value || '').trim();
+  if (!name) { alert('先给这个世界起个名字'); return; }
+  if (findWorldByName(name)) { toast('已经有同名世界观了'); return; }
+  const lim = descLimit();
+  const desc = (document.getElementById('w-desc').value || '').trim().slice(0, lim);
+  const camps = [];
+  document.querySelectorAll('#w-camps .wc-row').forEach(row => {
+    const cn = (row.querySelector('.wc-name').value || '').trim().slice(0, 16);
+    const cd = (row.querySelector('.wc-desc').value || '').trim().slice(0, CHAR_DESC_LIMIT);
+    if (cn && !camps.some(x => x.name === cn)) camps.push({ name: cn, desc: cd });
+  });
+  const w = addWorld(name, desc, camps);
+  if (!w) return;
+  closeSheet();
+  afterTreeAdd();
+  toast('已创建世界观「' + w.name + '」' + (w.camps.length ? ' · ' + w.camps.length + ' 个阵营' : ''));
+}
+
+/* ============================================================
+   视图切换 / 关闭 / 初始化
+   ============================================================ */
+function setView(v) {
+  state.view = v;
+  document.body.setAttribute('data-view', v);
+  document.getElementById('v-star').classList.toggle('on', v === 'star');
+  document.getElementById('v-map').classList.toggle('on', v === 'map');
+  if (v === 'map') {
+    state.sel = null; state.selEl = null; popPos = null; popHidden = false;
+    cancelFly(); pinnedStar = null;
+    renderMap(true); renderPop();
+  } else {
+    clearMapExpand(); syncStageTop();
+    cancelFly(); pinnedStar = null;
+    state.selEl = null;
+    if (state.sel && state.nodes.some(n => n.id === state.sel)) {
+      updateStarSelection();
+      flyToStar(state.sel);
+    } else {
+      fitMe();
+      updateStarSelection();
+    }
+    renderPop();
+  }
+  updateSub();
+}
+function updateSub() {
+  let s;
+  const f = queryFilter();
+  if (f) {
+    const cnt = state.nodes.filter(n => n.id !== ME && f.ids.has(n.id)).length;
+    s = cnt + ' 个' + (state.wmode ? '世界观' : '角色') + '命中「' + f.label + '」' + (cnt ? (state.wmode ? ' · 已亮出世界关系' : ' · 已亮出彼此关系') : ' · 换个关键词试试');
+  } else if (state.batch) {
+    s = '批量管理：点星星勾选，再统一设置世界观 / 阵营';
+  } else if (state.groupSel && !state.wmode) {
+    s = state.groupSel.label + ' · ' + state.groupSel.ids.size + ' 个角色' + (state.view === 'map' ? ' · 导图只看这一组' : ' · 已聚焦这一组');
+  } else if (state.wmode) {
+    s = state.tree.worlds.length + ' 个世界观 · ' + state.edges.length + ' 条世界关系 · 由角色之间的关系汇总' + (isDemo() ? ' · 示例数据' : '');
+  } else {
+    s = (state.nodes.length - 1) + ' 个角色 · ' + state.edges.length + ' 条关系' +
+      (state.extra.length ? ' · 其中 ' + state.extra.length + ' 个仅星图' : '') +
+      (isDemo() ? ' · 示例数据' : '');
+  }
+  document.getElementById('sub').textContent = s;
+}
+
+let _lastW = 0, _lastH = 0;
+async function boot() {
+  fitView();
+  popHidden = false;
+  popOn = true;
+  syncPopBtn();
+  clearMapExpand();
+  if (isDemo()) {
+    /* 18 人复杂关系示例：只读进内存，绝不写 IndexedDB，也不进聊天页 */
+    state.chars = DEMO_CHARS.map(c => ({ id: c.id, name: c.name, relation: c.relation, peerRelations: Object.assign({}, c.peerRelations) }));
+    state.extra = [];
+    state.me.name = '你';
+    state.me.avatar = '';
+    state.counts = Object.assign({}, DEMO_COUNTS);
+    state.wb = buildWbIndex(DEMO_WB);
+    loadTree();
+    if (!state.tree.worlds.length) { state.tree = JSON.parse(JSON.stringify(DEMO_TREE)); saveTree(); }
+    loadMeta();
+    if (!Object.keys(state.meta).length) {
+      const m = {};
+      Object.keys(DEMO_ASSIGN).forEach(cid => {
+        const pair = DEMO_ASSIGN[cid];
+        const w = findWorldByName(pair[0]);
+        const cp = w ? w.camps.find(x => x.name === pair[1]) : null;
+        if (w) m[cid] = { wid: w.id, cid: cp ? cp.id : '', desc: '' };
+      });
+      state.meta = m; saveMeta();
+    }
+  } else {
+    const res = await Promise.all([idbGetAll('characters'), idbGet('kv', 'playerProfile'), idbGetAll('messages'), idbGet('kv', 'worldBook')]);
+    state.chars = res[0] || [];
+    state.extra = loadExtra();
+    const prof = res[1];
+    if (prof && prof.value && prof.value.name) state.me.name = prof.value.name;
+    if (prof && prof.value && prof.value.avatar) state.me.avatar = prof.value.avatar;
+    /* 每个角色与玩家的单聊消息条数（不含群聊）→ 决定星等 */
+    const counts = {};
+    (res[2] || []).forEach(m => {
+      if (!m || m.groupId || !m.charId) return;
+      counts[m.charId] = (counts[m.charId] || 0) + 1;
+    });
+    state.counts = counts;
+    loadTree();
+    loadMeta();
+    state.wb = buildWbIndex(res[3] && res[3].value);
+  }
+  state.chatMax = Object.values(state.counts).reduce((mx, v) => Math.max(mx, v || 0), 0);
+  /* 清理已不存在的角色上的分类残留；把指向已删世界/阵营的引用清掉 */
+  Object.keys(state.meta).forEach(k => {
+    const exists = state.chars.some(c => c.id === k) || state.extra.some(c => c.id === k);
+    if (k !== ME && !exists) { delete state.meta[k]; return; }
+    const m = state.meta[k];
+    if (m && m.wid) {
+      const w = findWorld(m.wid);
+      if (!w) { m.wid = ''; m.cid = ''; }
+      else if (m.cid && !w.camps.some(c => c.id === m.cid)) m.cid = '';
+    }
+  });
+  saveMeta();
+  if (state.batch) { state.batch = false; state.checked = new Set(); document.getElementById('btn-batch').classList.remove('on'); document.getElementById('batchbar').classList.remove('show'); }
+  renderWbar(); syncStageTop(); fitView();
+  layout(); renderBg(); drawSpaceBg(); buildStar(); fitMe(); renderMap(); updateSub(); renderPop();
+  startStarLoop();
+  setTimeout(fadeHint, 5200);
+  const st = document.getElementById('stage');
+  _lastW = st.clientWidth; _lastH = st.clientHeight;
+}
+
+loadWeights();
+document.getElementById('v-star').onclick = () => setView('star');
+document.getElementById('v-map').onclick = () => setView('map');
+/* 退出星图页（点右上角 X / 左右边缘侧滑 / 物理返回键 都走这里）：
+   在 App 内嵌 iframe 里 → 通知宿主关层回上一页；独立打开时 → 浏览器返回 */
+function exitRelMap() {
+  if (window.parent && window.parent !== window) window.parent.postMessage({ type: 'relmap-close' }, '*');
+  else history.back();
+}
+document.getElementById('btn-close').onclick = exitRelMap;
+/* 20261219d：手机触摸返回手势 —— 从屏幕左/右边缘向内水平滑动 = 退出星图（与关闭子页面同一交互） */
+(function bindRelMapSwipeBack() {
+  const EDGE = 24;   // 边缘起手区（px）
+  const DIST = 64;   // 水平滑出多少 px 触发退出
+  let sw = null;
+  window.addEventListener('pointerdown', ev => {
+    if (ev.pointerType !== 'touch' && ev.pointerType !== 'pen') return;
+    if (ev.isPrimary === false) return;
+    const W = window.innerWidth || document.documentElement.clientWidth || 0;
+    if (!W) return;
+    let dir = 0;
+    if (ev.clientX <= EDGE) dir = 1;              // 左边缘 → 向右滑
+    else if (ev.clientX >= W - EDGE) dir = -1;    // 右边缘 → 向左滑
+    if (!dir) return;
+    sw = { id: ev.pointerId, x0: ev.clientX, y0: ev.clientY, dir, active: false };
+  }, true);
+  window.addEventListener('pointermove', ev => {
+    if (!sw || ev.pointerId !== sw.id) return;
+    if (sw.done) { ev.stopPropagation(); return; }   // 已触发退出：余下位移继续吞掉，避免画布跟着动
+    const dx = ev.clientX - sw.x0, dy = ev.clientY - sw.y0;
+    if (!sw.active) {
+      if (Math.abs(dy) > Math.abs(dx) + 8) { sw = null; return; }        // 纵向为主 → 不算返回手势
+      if (dx * sw.dir < 10) { if (Math.abs(dx) > 28) sw = null; return; } // 没朝屏内滑 / 滑太远变了方向 → 放弃
+      sw.active = true;
+    }
+    ev.stopPropagation();   // 手势进行中：别让星图 / 导图画布跟着拖
+    if (dx * sw.dir >= DIST) {
+      sw.done = true;
+      exitRelMap();
+    }
+  }, true);
+  const endSwipe = ev => { if (sw && ev.pointerId === sw.id) sw = null; };
+  window.addEventListener('pointerup', endSwipe, true);
+  window.addEventListener('pointercancel', endSwipe, true);
+})();
+document.getElementById('btn-weight').onclick = openWeights;
+document.getElementById('btn-pop').onclick = () => setPopOn(!popOn);
+document.getElementById('w-close').onclick = closeWeights;
+document.getElementById('w-done').onclick = closeWeights;
+document.getElementById('wmask').onclick = ev => { if (ev.target.id === 'wmask') closeWeights(); };
+document.getElementById('w-reset').onclick = () => {
+  weights = {}; saveWeights(); applyStarVisuals(); updateStarSelection();
+  document.querySelectorAll('#w-list .wrow').forEach(row => {
+    const inp = row.querySelector('input[type=range]');
+    if (inp) inp.value = '1.00';
+    const val = row.querySelector('.wval');
+    if (val) val.textContent = '1.00×';
+  });
+};
+
+/* 第二行工具条 */
+const qInput = document.getElementById('q');
+let qT = 0;
+qInput.addEventListener('input', () => {
+  clearTimeout(qT);
+  qT = setTimeout(() => applyQuery(true), 200);
+});
+qInput.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(qT); applyQuery(true); qInput.blur(); }
+  if (ev.key === 'Escape') { clearQuery(); qInput.blur(); }
+});
+document.getElementById('q-clear').onclick = () => { clearQuery(); };
+document.getElementById('btn-group').onclick = openGroups;
+document.getElementById('g-close').onclick = closeGroups;
+document.getElementById('g-done').onclick = closeGroups;
+document.getElementById('gmask').onclick = ev => { if (ev.target.id === 'gmask') closeGroups(); };
+document.getElementById('btn-tags').onclick = openTags;
+document.getElementById('t-close').onclick = closeTags;
+document.getElementById('t-done').onclick = closeTags;
+document.getElementById('tmask').onclick = ev => { if (ev.target.id === 'tmask') closeTags(); };
+document.getElementById('btn-batch').onclick = () => {
+  if (state.wmode && !state.batch) { toast('切回角色星图再用批量'); return; }
+  setBatch(!state.batch);
+};
+document.getElementById('b-done').onclick = () => setBatch(false);
+document.getElementById('b-all').onclick = () => {
+  if (state.wmode) return;
+  const f = queryFilter();
+  state.nodes.forEach(n => { if (n.id !== ME && !n.isWorld && (!f || f.ids.has(n.id))) state.checked.add(n.id); });
+  updateStarSelection(); updateBatchBar();
+};
+document.getElementById('b-world').onclick = async () => {
+  if (!state.checked.size) { toast('先点星星勾选角色'); return; }
+  const name = await askText('给所选角色设置世界观', '输入已有世界观名或新名字；留空并确定 = 清掉所选角色的世界观与阵营。', '比如：仙侠世界', state.tree.worlds.map(w => w.name));
+  if (name === null) return;
+  const ids = Array.from(state.checked);
+  if (!name) {
+    ids.forEach(id => setMeta(id, { wid: '', cid: '' }));
+  } else {
+    let w = findWorldByName(name);
+    if (!w) { w = addWorld(name, '', []); toast('已新建世界观「' + name + '」'); }
+    ids.forEach(id => {
+      const cur = metaOf(id);
+      setMeta(id, { wid: w.id, cid: cur.wid === w.id ? cur.cid : '' });
+    });
+  }
+  applyBatchDone(ids.length);
+};
+document.getElementById('b-camp').onclick = async () => {
+  if (!state.checked.size) { toast('先点星星勾选角色'); return; }
+  const ids = Array.from(state.checked);
+  const wids = new Set(ids.map(id => metaOf(id).wid).filter(Boolean));
+  if (wids.size !== 1) { toast('先用「设世界观」统一他们的世界观，再设阵营'); return; }
+  const wid = Array.from(wids)[0];
+  const w = findWorld(wid);
+  if (!w) { toast('世界观不存在'); return; }
+  const name = await askText('给所选角色设置阵营', '阵营属于世界观「' + w.name + '」；输入已有阵营名或新名字，留空确定 = 清掉他们的阵营。', '比如：' + (w.camps[0] ? w.camps[0].name : '天界'), w.camps.map(c => c.name));
+  if (name === null) return;
+  if (!name) {
+    ids.forEach(id => setMeta(id, { cid: '' }));
+  } else {
+    let cp = w.camps.find(x => x.name === name);
+    if (!cp) cp = addCamp(wid, name, '');
+    ids.forEach(id => setMeta(id, { cid: cp.id }));
+  }
+  applyBatchDone(ids.length);
+};
+document.getElementById('b-clear').onclick = () => {
+  if (!state.checked.size) { toast('先点星星勾选角色'); return; }
+  const ids = Array.from(state.checked);
+  ids.forEach(id => setMeta(id, { wid: '', cid: '' }));
+  applyBatchDone(ids.length);
+};
+
+/* 第三行：世界树导航（事件委托） */
+document.getElementById('wbar').addEventListener('click', ev => {
+  const btn = ev.target.closest('.wchip');
+  if (!btn) return;
+  if (btn.id === 'w-mode') { switchWMode(!state.wmode); return; }
+  if (btn.dataset.all) { clearQuery(); return; }
+  const wid = btn.dataset.wid || '';
+  const cid = btn.dataset.cid || '';
+  if (state.treeSel && state.treeSel.wid === wid && (state.treeSel.cid || '') === cid) { setTreeFilter('', ''); return; }
+  setTreeFilter(wid, cid);
+});
+
+/* 加号弹窗 */
+document.querySelectorAll('.sh-tab').forEach(b => { b.onclick = () => switchSheetTab(b.dataset.tab); });
+document.getElementById('f-world').onchange = () => {
+  const wSel = document.getElementById('f-world');
+  fillCampOptions(wSel.value, document.getElementById('f-camp'), '');
+};
+document.getElementById('w-addcamp').onclick = () => addCampRow('', '');
+document.getElementById('w-save').onclick = saveNewWorld;
+document.getElementById('w-cancel').onclick = closeSheet;
+document.getElementById('fab').onclick = openSheet;
+document.getElementById('f-cancel').onclick = closeSheet;
+document.getElementById('f-save').onclick = saveNew;
+document.getElementById('sheet-mask').onclick = ev => { if (ev.target.id === 'sheet-mask') closeSheet(); };
+
+document.getElementById('cam-reset').onclick = resetCam;
+document.getElementById('mm-home').onclick = () => { resetMapView(true); };
+document.getElementById('star-svg').onclick = () => {
+  if (starView.guard || state.batch) return;
+  /* 悬浮小窗开着时点空白不关闭（只有右上角 X 能关） */
+  if (document.getElementById('spop').classList.contains('show')) return;
+  if (state.sel) { state.sel = null; popHidden = false; pinnedStar = null; cancelFly(); updateStarSelection(); renderPop(); }
+};
+window.addEventListener('message', ev => { if ((ev.data || {}).type === 'relmap-refresh') boot(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) boot(); });
+/* 手机横竖屏切换 / 窗口变化：重新按屏比铺满，世界边界与星重新归位（仍会继续漂浮）
+   软键盘弹出（只变矮不变宽）不重排，免得打字时星乱跳 */
+let _rsT = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(_rsT);
+  _rsT = setTimeout(() => {
+    syncStageTop();
+    const st = document.getElementById('stage');
+    const w = st.clientWidth || 0, h = st.clientHeight || 0;
+    const widthChanged = Math.abs(w - _lastW) > 4;
+    const kbShrink = !widthChanged && h < _lastH - 70;
+    if (kbShrink) return;
+    _lastW = w; _lastH = h;
+    fitView(); renderBg(); drawSpaceBg(); layout(); buildStar();
+    if (state.wmode) fitAll(); else fitMe();
+    updateSub();
+    if (state.view === 'map') renderMap();
+    renderPop();
+  }, 260);
+});
+
+/* 第三行 世界 / 阵营 / 世界关系 横条：按住左右拖（鼠标 / 手指都行，带一点松手惯性），滚轮也能横滚 */
+(function bindWbarDrag() {
+  const bar = document.getElementById('wbar');
+  if (!bar) return;
+  let drag = null, guardUntil = 0, glide = 0;
+  const stopGlide = () => { if (glide) { cancelAnimationFrame(glide); glide = 0; } };
+  bar.addEventListener('pointerdown', ev => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    stopGlide();
+    drag = { id: ev.pointerId, x: ev.clientX, sl: bar.scrollLeft, moved: false, lastX: ev.clientX, lastT: performance.now(), v: 0 };
+  });
+  window.addEventListener('pointermove', ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) > 5) {
+      drag.moved = true;
+      bar.classList.add('dragging');
+      try { bar.setPointerCapture(ev.pointerId); } catch (e) {}
+    }
+    if (!drag.moved) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - drag.lastT);
+    drag.v = (ev.clientX - drag.lastX) / dt;
+    drag.lastX = ev.clientX; drag.lastT = now;
+    bar.scrollLeft = drag.sl - dx;
+    if (ev.cancelable) ev.preventDefault();
+  }, { passive: false });
+  const end = ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    bar.classList.remove('dragging');
+    if (d.moved) {
+      guardUntil = performance.now() + 260;
+      /* 松手惯性：按最后速度滑一小段 */
+      let v = Math.max(-3.2, Math.min(3.2, d.v));
+      const step = () => {
+        if (Math.abs(v) < 0.02) { glide = 0; return; }
+        bar.scrollLeft -= v * 16;
+        v *= 0.92;
+        glide = requestAnimationFrame(step);
+      };
+      if (Math.abs(v) > 0.08) glide = requestAnimationFrame(step);
+    }
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  /* 拖动结束后松手那一下别误触到背景的世界/阵营筛选按钮 */
+  bar.addEventListener('click', ev => {
+    if (performance.now() < guardUntil) { ev.preventDefault(); ev.stopPropagation(); }
+  }, true);
+  bar.addEventListener('wheel', ev => {
+    if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+    if (bar.scrollWidth <= bar.clientWidth + 2) return;
+    ev.preventDefault();
+    bar.scrollLeft += ev.deltaY;
+  }, { passive: false });
+})();
+
+boot();
+</script>
+</body>
+</html>

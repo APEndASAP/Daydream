@@ -481,6 +481,51 @@ public class BmOverlayPlugin extends Plugin {
         }
     }
 
+    /** 20261221：目光事件「拉回」—— 把本应用拉到前台一次。
+        只做 moveToFront（不重建 Activity/WebView、不拆悬浮窗、不触发 onEnterApp），
+        失败才用启动 Intent 兜底。悬浮窗权限（SYSTEM_ALERT_WINDOW）提供后台启动豁免；
+        20261221b：先查悬浮窗权限，未授权直接返回 {ok:false, reason:"no_permission"}。 */
+    @PluginMethod
+    public void pullToFront(PluginCall call) {
+        JSObject ret = new JSObject();
+        boolean ok = false;
+        try {
+            // 20261221b：拉回依赖悬浮窗权限（SYSTEM_ALERT_WINDOW）提供后台启动豁免。
+            // 未授权时系统会拦截后台拉起，这里直接返回失败原因，不再假装 ok=true。
+            if (!canDrawOverlay(getContext())) {
+                ret.put("ok", false);
+                ret.put("reason", "no_permission");
+                call.resolve(ret);
+                return;
+            }
+            android.app.ActivityManager am = (android.app.ActivityManager) getContext()
+                    .getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                java.util.List<android.app.ActivityManager.AppTask> tasks = null;
+                try { tasks = am.getAppTasks(); } catch (Throwable t) { tasks = null; }
+                if (tasks != null && !tasks.isEmpty()) {
+                    try { tasks.get(0).moveToFront(); ok = true; } catch (Throwable t) { ok = false; }
+                }
+            }
+            if (!ok) {
+                Intent launch = getContext().getPackageManager()
+                        .getLaunchIntentForPackage(getContext().getPackageName());
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                    getContext().startActivity(launch);
+                    ok = true;
+                }
+            }
+            ret.put("ok", ok);
+        } catch (Throwable t) {
+            ret.put("ok", false);
+            ret.put("reason", String.valueOf(t.getMessage()));
+        }
+        call.resolve(ret);
+    }
+
     /* ============ 锁机（番茄钟「锁机」全屏覆盖层） ============
        20261105：用户明确要求——开启专注+锁机后，手机必须全面锁住、不能切任何界面，
        除非点「退出锁机」按钮。实现：全屏系统级覆盖层（TYPE_APPLICATION_OVERLAY），

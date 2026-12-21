@@ -145,6 +145,23 @@ public class BmMusicFloatPlugin extends Plugin {
     private float lastProgThumbX = Float.NaN;
     private IconBtn modeBtn, listBtn, ppBtn, prevBtn, nextBtn;
     private IconBtn miniPpBtn, miniCollapseBtn, cardCollapseBtn;
+    /* 20261206（玩家要求「原生三级悬浮窗和软件内一模一样」）：
+       头部星标、卡片本体与正文行 —— 软件内 .bm-float-card 的结构是
+       头像组(我·★·TA) + Aa/收起 → 一起听歌+时长+结束 → 封面48+歌名 → 歌词 → 进度 → 5 键。
+       原生此前缺星标、封面做成 150 居中大图，所以看着是另一套卡。
+       20261206 玩家定案：原生窗不要 Aa（那个键和小浮窗一律不出现），就按默认样式显示。 */
+    /* 20261206（玩家定案）：原生悬浮窗不要 Aa 样式键和它的小浮窗，主题只跟随软件内设置 */
+    private TextView cardLabel, cardAvStar;
+    private FrameLayout cardBox;
+    private LinearLayout cardBodyRow;
+    /* 当前主题下实际用的颜色（applyCardTheme 写，控件重建时读，保证两处永远同色） */
+    private int themeInk = 0xFF2B2926, themeDim = 0xFF7A7266, themeFaint = 0xFF9C9384;
+    private int themeLine = 0x1F2B2926, themeBtnBg = 0xFFF1EBE3, themeBtnIco = 0xFF3A352E;
+    private int themeCardTop = 0xFFFDF9F3, themeCardBot = 0xFFF3E8E1;
+    private int themeLyricActive = 0xFF2B2926;   // 当前句歌词色（纸底是墨色加粗，深底是紫）
+    /* 20261206：主题判等 —— applyState 每 500ms 心跳都会调一次 applyCardTheme，
+       值没变就绝不重建 drawable（否则每秒两次 setBackground，白白触发重绘）。 */
+    private String appliedThemeKey = "";
 
     /* 迷你播放列表视图（20261109：改成独立系统悬浮窗，自己的 window + 可拖动 + 可关闭） */
     private View miniListPanel;
@@ -177,6 +194,18 @@ public class BmMusicFloatPlugin extends Plugin {
     private static final int ICON_COLOR = 0xFFE6E1F5;        // 主图标淡紫白
     private static final int ICON_COLOR_MUTED = 0xFFB8A6FF;   // 次图标淡紫
     private static final int ACCENT = 0xFF7C5CFC;             // 主紫
+    /* 20261206：与软件内浅色纸感卡一致的一套色（内部 body.theme-light / fbg-light 实测值）。
+       浅底 = 米白渐变 + 墨色字 + 浅灰圆键 + 赭红结束键；深底仍在，只是不再是唯一外观。 */
+    private static final int PAPER_TOP = 0xFFFDF9F3;
+    private static final int PAPER_BOT = 0xFFF3E8E1;
+    private static final int PAPER_INK = 0xFF2B2926;
+    private static final int PAPER_DIM = 0xFF7A7266;
+    private static final int PAPER_FAINT = 0xFF9C9384;
+    private static final int PAPER_LINE = 0x1F2B2926;
+    private static final int PAPER_BTN = 0xFFF1EBE3;
+    private static final int PAPER_BTN_ICO = 0xFF3A352E;
+    private static final int PAPER_END = 0xFFC06A5A;
+    private static final int PAPER_ACCENT = 0xFFD9695E;
 
     /* ============ 1. 权限 ============ */
 
@@ -440,6 +469,9 @@ public class BmMusicFloatPlugin extends Plugin {
         }
         Integer pi = call.getInt("playIndex");
         if (pi != null) miniPlayIndex = pi;
+        /* 20261206：主题在这里落地 —— textMode/bgMode 可能这一拍刚变（软件内改了设置），
+           所有颜色/背景/按钮底都按新值重刷一遍。原生窗自己没有样式开关（玩家定案去掉 Aa）。 */
+        applyCardTheme();
     }
 
     /* ============ 内部实现：构建悬浮窗 ============ */
@@ -460,6 +492,8 @@ public class BmMusicFloatPlugin extends Plugin {
         buildDot(root);
         buildMini(root);
         buildCard(root);
+        appliedThemeKey = "";
+        applyCardTheme();   // 20261206：建好就按当前 textMode/bgMode 上色，别出现「先深后浅」那一帧
 
         refreshAll();
 
@@ -499,8 +533,9 @@ public class BmMusicFloatPlugin extends Plugin {
         dot.setTag("bm-mf-dot");
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(0xE61C1824);
-        dotBg.setStroke(dp(1), 0x33FFFFFF);
+        /* 20261206：一级圆点同样改浅色纸感（有封面时被封面盖满，只在无封面时露出来） */
+        dotBg.setColor(0xE6FDF9F3);
+        dotBg.setStroke(dp(1), 0x1F2B2926);
         dot.setBackground(dotBg);
         dot.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -517,7 +552,7 @@ public class BmMusicFloatPlugin extends Plugin {
 
         dotPlaceholder = new TextView(getContext());
         dotPlaceholder.setText("♪");
-        dotPlaceholder.setTextColor(0xFFB8A6FF);
+        dotPlaceholder.setTextColor(PAPER_FAINT);
         dotPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         dotPlaceholder.setGravity(Gravity.CENTER);
         dot.addView(dotPlaceholder, new FrameLayout.LayoutParams(dp(48), dp(48)));
@@ -534,9 +569,10 @@ public class BmMusicFloatPlugin extends Plugin {
         mini.setOrientation(LinearLayout.HORIZONTAL);
         mini.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable miniBg = new GradientDrawable();
-        miniBg.setColor(0xF21C1824);
+        /* 20261206：二级窗也改成软件内那套浅色纸感（旧版是深紫玻璃，与内部两个样） */
+        miniBg.setColor(0xF2FDF9F3);
         miniBg.setCornerRadius(dp(20));
-        miniBg.setStroke(dp(1), 0x33FFFFFF);
+        miniBg.setStroke(dp(1), 0x1F2B2926);
         mini.setBackground(miniBg);
         mini.setPadding(dp(10), dp(10), dp(10), dp(10));
 
@@ -552,16 +588,16 @@ public class BmMusicFloatPlugin extends Plugin {
         LinearLayout info = new LinearLayout(getContext());
         info.setOrientation(LinearLayout.VERTICAL);
         info.setPadding(dp(8), 0, 0, 0);
-        miniTitle = makeText(13, Color.WHITE, true);
+        miniTitle = makeText(13, PAPER_INK, true);
         info.addView(miniTitle);
-        miniArtist = makeText(11, 0xFFB8A6FF, false);
+        miniArtist = makeText(11, PAPER_DIM, false);
         info.addView(miniArtist);
-        miniLyric = makeText(10, 0xFF9A92B5, false);
+        miniLyric = makeText(10, PAPER_FAINT, false);
         info.addView(miniLyric);
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(dp(138), ViewGroup.LayoutParams.WRAP_CONTENT);
         mini.addView(info, infoLp);
 
-        miniPpBtn = new IconBtn(getContext(), ICONS_PLAY, ICON_COLOR, dp(34), dp(14), 0xFF322B40);
+        miniPpBtn = new IconBtn(getContext(), ICONS_PLAY, PAPER_ACCENT, dp(34), dp(14), 0xFFF1EBE3);
         miniPpBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { fireJsEvent("onToggle", new JSObject()); } catch (Throwable t) {} }
         });
@@ -569,7 +605,7 @@ public class BmMusicFloatPlugin extends Plugin {
         ppLp.leftMargin = dp(6);
         mini.addView(miniPpBtn, ppLp);
 
-        miniCollapseBtn = new IconBtn(getContext(), ICONS_CLOSE, 0xFFC9CDD8, dp(30), dp(11), 0x00000000);
+        miniCollapseBtn = new IconBtn(getContext(), ICONS_CLOSE, PAPER_DIM, dp(30), dp(11), 0x00000000);
         miniCollapseBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { collapseFloat(); } catch (Throwable t) {} }
         });
@@ -583,9 +619,19 @@ public class BmMusicFloatPlugin extends Plugin {
     }
 
     /* —— 3号 card：完整大卡 —— */
+    /* 20261206（玩家：「原生三级悬浮窗和软件内不一样，原本设计是要一样的」）：
+       逐项对齐软件内 .bm-float-card ——
+         · 尺寸：280 × 344dp（内部 280px 宽，内容自然高约 328，留 16 余量防中文字体挤爆）
+         · 圆角 16dp、1dp 描边、浅色纸感渐变底 + 墨色字（= 内部 fbg-light + 深字那套）
+         · 头部：头像三件套（我 · ★ · TA）+ 收起（原生窗不设 Aa，玩家定案）
+         · 第二行：「一起听歌」+ 时长 + 右侧赭红胶囊「结束」
+         · 正文：封面 48dp（圆角 8）+ 歌名/歌手左对齐（旧版是 150dp 大封面居中）
+         · 歌词：12sp / 1.7 行距 / 居中滚动，当前句加粗
+         · 进度：3dp 细轨 + 12dp 圆点，两端 10sp 时间
+         · 控制：32 / 38 / 46 / 38 / 32 五键，浅灰圆底 + 深色图标（播放键白底赭红） */
     private void buildCard(FrameLayout root) {
-        cardNaturalW = dp(300);
-        cardNaturalH = dp(430);   // 20261105：+20 给可滚动歌词区（原 410 会被 64px 歌词区挤压裁掉控制键）
+        cardNaturalW = dp(280);
+        cardNaturalH = dp(352);   // 歌词区留到 100dp（≈5 行），余量给中文字体行高
 
         FrameLayout cardHost = new FrameLayout(getContext());
         cardHost.setTag("bm-mf-cardhost");
@@ -597,78 +643,94 @@ public class BmMusicFloatPlugin extends Plugin {
         card.setClipChildren(false);
         card.setPivotX(0f);
         card.setPivotY(0f);
-        GradientDrawable cardBg = new GradientDrawable();
-        cardBg.setColor(0xF21C1824);
-        cardBg.setCornerRadius(dp(22));
-        cardBg.setStroke(dp(1), 0x33FFFFFF);
-        card.setBackground(cardBg);
         card.setElevation(dp(6));
+        cardBox = card;
 
         LinearLayout cardUi = new LinearLayout(getContext());
         cardUi.setOrientation(LinearLayout.VERTICAL);
         cardUi.setGravity(Gravity.CENTER_HORIZONTAL);
-        cardUi.setPadding(dp(14), dp(12), dp(14), dp(10));
+        cardUi.setPadding(dp(14), dp(12), dp(14), dp(12));
 
-        /* 头部：双头像 + 一起听标签/时长 + 结束 + 收起 */
+        /* —— 第一行：头像三件套 + 收起 —— */
         LinearLayout headRow = new LinearLayout(getContext());
         headRow.setOrientation(LinearLayout.HORIZONTAL);
         headRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        FrameLayout headAvs = new FrameLayout(getContext());
-        cardAvMine = makeAvatar(dp(40), "我");
-        cardAvTa = makeAvatar(dp(40), "TA");
-        headAvs.addView(cardAvMine, new FrameLayout.LayoutParams(dp(40), dp(40)));
-        FrameLayout.LayoutParams taHlp = new FrameLayout.LayoutParams(dp(40), dp(40));
-        taHlp.leftMargin = dp(24);
-        headAvs.addView(cardAvTa, taHlp);
-        headRow.addView(headAvs, new LinearLayout.LayoutParams(dp(64), dp(40)));
+        LinearLayout headAvs = new LinearLayout(getContext());
+        headAvs.setOrientation(LinearLayout.HORIZONTAL);
+        headAvs.setGravity(Gravity.CENTER_VERTICAL);
+        cardAvMine = makeAvatar(dp(26), "我");
+        cardAvTa = makeAvatar(dp(26), "TA");
+        cardAvStar = new TextView(getContext());
+        cardAvStar.setText("★");
+        cardAvStar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        cardAvStar.setGravity(Gravity.CENTER);
+        /* 软件内 .bm-float-avatars 是 gap:6，这里用左右内边距等效，避免再套一层容器 */
+        cardAvStar.setPadding(dp(6), 0, dp(6), 0);
+        headAvs.addView(cardAvMine, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        headAvs.addView(cardAvStar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        headAvs.addView(cardAvTa, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        headRow.addView(headAvs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout midHead = new LinearLayout(getContext());
-        midHead.setOrientation(LinearLayout.VERTICAL);
-        midHead.setPadding(dp(10), 0, 0, 0);
-        TextView togetherLabel = makeText(13, Color.WHITE, true);
-        togetherLabel.setText("一起听歌");
-        midHead.addView(togetherLabel);
-        cardTogetherTime = makeText(11, 0xFFB8A6FF, false);
-        midHead.addView(cardTogetherTime);
-        headRow.addView(midHead, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        cardEndBtn = new TextView(getContext());
-        cardEndBtn.setText("结束");
-        cardEndBtn.setTextColor(0xFFFF8A8A);
-        cardEndBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        cardEndBtn.setGravity(Gravity.CENTER);
-        GradientDrawable endBg = new GradientDrawable();
-        endBg.setCornerRadius(dp(12));
-        endBg.setColor(0x33141019);
-        endBg.setStroke(dp(1), 0x33FF8A8A);
-        cardEndBtn.setBackground(endBg);
-        cardEndBtn.setPadding(dp(10), dp(4), dp(10), dp(4));
-        cardEndBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { try { fireJsEvent("onEnd", new JSObject()); } catch (Throwable t) {} }
-        });
-        headRow.addView(cardEndBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        cardCollapseBtn = new IconBtn(getContext(), ICONS_CLOSE, 0xFFC9CDD8, dp(30), dp(11), 0x00000000);
+        /* 20261206（玩家定案）：原生窗上不设 Aa —— 不出现 Aa 键、也不弹样式选择浮窗，
+           文字深浅 / 背景三档只跟随软件内设置（applyState 推来的 textMode / bgMode）。 */
+        cardCollapseBtn = new IconBtn(getContext(), ICONS_CLOSE, PAPER_DIM, dp(28), dp(12), 0x00000000);
         cardCollapseBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { collapseFloat(); } catch (Throwable t) {} }
         });
-        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(dp(30), dp(30));
-        ccLp.leftMargin = dp(4);
+        LinearLayout.LayoutParams ccLp = new LinearLayout.LayoutParams(dp(28), dp(28));
+        ccLp.leftMargin = dp(2);
         headRow.addView(cardCollapseBtn, ccLp);
-
         cardUi.addView(headRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        /* 封面 */
+        /* —— 第二行：一起听歌 + 时长 + 结束 —— */
+        LinearLayout titleRow = new LinearLayout(getContext());
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.topMargin = dp(10);
+
+        cardLabel = makeText(12, PAPER_INK, true);
+        cardLabel.setText("一起听歌");
+        titleRow.addView(cardLabel);
+
+        cardTogetherTime = makeText(11, PAPER_DIM, false);
+        LinearLayout.LayoutParams tmLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tmLp.leftMargin = dp(4);
+        titleRow.addView(cardTogetherTime, tmLp);
+
+        View titleSpacer = new View(getContext());
+        titleRow.addView(titleSpacer, new LinearLayout.LayoutParams(0, dp(1), 1f));
+
+        cardEndBtn = new TextView(getContext());
+        cardEndBtn.setText("结束");
+        cardEndBtn.setTextColor(PAPER_END);
+        cardEndBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        cardEndBtn.setGravity(Gravity.CENTER);
+        cardEndBtn.setPadding(dp(10), dp(3), dp(10), dp(3));
+        cardEndBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { try { fireJsEvent("onEnd", new JSObject()); } catch (Throwable t) {} }
+        });
+        titleRow.addView(cardEndBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        cardUi.addView(titleRow, trLp);
+
+        /* —— 第三行：封面 + 歌名/歌手（左对齐，与内部 .bm-float-body 一致） —— */
+        LinearLayout bodyRow = new LinearLayout(getContext());
+        bodyRow.setOrientation(LinearLayout.HORIZONTAL);
+        bodyRow.setGravity(Gravity.CENTER_VERTICAL);
+        cardBodyRow = bodyRow;
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bodyLp.topMargin = dp(10);
+
         FrameLayout coverFrame = new FrameLayout(getContext());
         cardCoverPlaceholder = new TextView(getContext());
         cardCoverPlaceholder.setText("♪");
-        cardCoverPlaceholder.setTextColor(0xFFB8A6FF);
-        cardCoverPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48);
+        cardCoverPlaceholder.setTextColor(PAPER_FAINT);
+        cardCoverPlaceholder.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         cardCoverPlaceholder.setGravity(Gravity.CENTER);
         GradientDrawable phBg = new GradientDrawable();
-        phBg.setCornerRadius(dp(16));
-        phBg.setColor(0xFF1A1428);
+        phBg.setCornerRadius(dp(8));
+        phBg.setColor(0x142B2926);
         cardCoverPlaceholder.setBackground(phBg);
         cardCover = new ImageView(getContext());
         cardCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -676,58 +738,60 @@ public class BmMusicFloatPlugin extends Plugin {
         cardCover.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, android.graphics.Outline outline) {
-                try { outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(16)); } catch (Throwable t) {}
+                try { outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8)); } catch (Throwable t) {}
             }
         });
         cardCover.setClipToOutline(true);
-        coverFrame.addView(cardCoverPlaceholder, new FrameLayout.LayoutParams(dp(150), dp(150)));
-        coverFrame.addView(cardCover, new FrameLayout.LayoutParams(dp(150), dp(150)));
-        LinearLayout.LayoutParams coverLp = new LinearLayout.LayoutParams(dp(150), dp(150));
-        coverLp.topMargin = dp(14);
-        cardUi.addView(coverFrame, coverLp);
+        coverFrame.addView(cardCoverPlaceholder, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        coverFrame.addView(cardCover, new FrameLayout.LayoutParams(dp(48), dp(48)));
+        bodyRow.addView(coverFrame, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        /* 歌名 / 艺术家 */
-        cardTitle = makeText(16, Color.WHITE, true);
-        cardTitle.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.topMargin = dp(12);
-        cardUi.addView(cardTitle, titleLp);
+        LinearLayout info = new LinearLayout(getContext());
+        info.setOrientation(LinearLayout.VERTICAL);
+        info.setPadding(dp(12), 0, 0, 0);
+        cardTitle = makeText(14, PAPER_INK, true);
+        cardTitle.setGravity(Gravity.START);
+        info.addView(cardTitle);
+        cardArtist = makeText(12, PAPER_DIM, false);
+        cardArtist.setGravity(Gravity.START);
+        LinearLayout.LayoutParams artLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        artLp.topMargin = dp(2);
+        info.addView(cardArtist, artLp);
+        bodyRow.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardUi.addView(bodyRow, bodyLp);
 
-        cardArtist = makeText(12, 0xFFB8A6FF, false);
-        cardArtist.setGravity(Gravity.CENTER);
-        cardUi.addView(cardArtist, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        /* 歌词：20261105 改成可滚动歌词区——逐句渲染，当前句高亮 + 滚动居中，复刻软件内滚动歌词 */
-        cardLyric = makeText(11, 0xFF9A92B5, false);
+        /* —— 第四行：歌词（居中、逐句高亮、可滚动） —— */
+        cardLyric = makeText(12, PAPER_FAINT, false);
         cardLyric.setGravity(Gravity.CENTER);
+        cardLyric.setSingleLine(false);
         cardLyric.setVisibility(View.GONE);   // 有逐句歌词时隐藏单行，无歌词时才用它显示「暂无歌词」
         LinearLayout.LayoutParams lyricLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lyricLp.topMargin = dp(6);
+        lyricLp.topMargin = dp(8);
         cardUi.addView(cardLyric, lyricLp);
 
         cardLyricScroll = new android.widget.ScrollView(getContext());
         cardLyricScroll.setVerticalScrollBarEnabled(false);
         cardLyricScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         cardLyricLines = new TextView(getContext());
-        cardLyricLines.setTextColor(0xFF9A92B5);
-        cardLyricLines.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        cardLyricLines.setTextColor(PAPER_FAINT);
+        cardLyricLines.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         cardLyricLines.setGravity(Gravity.CENTER);
-        cardLyricLines.setLineSpacing(0f, 1.5f);
-        cardLyricLines.setPadding(0, dp(6), 0, dp(6));
+        cardLyricLines.setLineSpacing(dp(4), 1.35f);
+        cardLyricLines.setPadding(0, dp(4), 0, dp(4));
         cardLyricScroll.addView(cardLyricLines, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams lyScrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
-        lyScrollLp.topMargin = dp(2);
+        LinearLayout.LayoutParams lyScrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100));
+        lyScrollLp.topMargin = dp(6);
         cardUi.addView(cardLyricScroll, lyScrollLp);
 
-        /* 进度条 */
+        /* —— 进度条 —— */
         buildProgress(cardUi);
 
-        /* 控制键排 */
+        /* —— 控制键排：32 / 38 / 46 / 38 / 32 —— */
         LinearLayout ctrlRow = new LinearLayout(getContext());
         ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
-        ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
+        ctrlRow.setGravity(Gravity.CENTER);
 
-        modeBtn = new IconBtn(getContext(), ICONS_REPEAT, ICON_COLOR_MUTED, dp(40), dp(15), 0x00000000);
+        modeBtn = new IconBtn(getContext(), ICONS_REPEAT, PAPER_BTN_ICO, dp(32), dp(13), PAPER_BTN);
         modeBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 /* 20261109 真机修复「点左下角循环模式按钮没反应」：
@@ -754,55 +818,51 @@ public class BmMusicFloatPlugin extends Plugin {
                 } catch (Throwable t) {}
             }
         });
-        ctrlRow.addView(modeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        ctrlRow.addView(modeBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
 
-        prevBtn = new IconBtn(getContext(), ICONS_PREV, ICON_COLOR, dp(44), dp(17), 0xFF322B40);
+        prevBtn = new IconBtn(getContext(), ICONS_PREV, PAPER_BTN_ICO, dp(38), dp(15), PAPER_BTN);
         prevBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { fireJsEvent("onPrev", new JSObject()); } catch (Throwable t) {} }
         });
-        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         prevLp.leftMargin = dp(8);
         ctrlRow.addView(prevBtn, prevLp);
 
-        ppBtn = new IconBtn(getContext(), ICONS_PLAY, ICON_COLOR, dp(56), dp(21), ACCENT);
+        ppBtn = new IconBtn(getContext(), ICONS_PLAY, PAPER_ACCENT, dp(46), dp(19), 0xFFFFFDFA);
         ppBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { fireJsEvent("onToggle", new JSObject()); } catch (Throwable t) {} }
         });
-        LinearLayout.LayoutParams ppCLp = new LinearLayout.LayoutParams(dp(56), dp(56));
-        ppCLp.leftMargin = dp(10);
+        LinearLayout.LayoutParams ppCLp = new LinearLayout.LayoutParams(dp(46), dp(46));
+        ppCLp.leftMargin = dp(8);
         ctrlRow.addView(ppBtn, ppCLp);
 
-        nextBtn = new IconBtn(getContext(), ICONS_NEXT, ICON_COLOR, dp(44), dp(17), 0xFF322B40);
+        nextBtn = new IconBtn(getContext(), ICONS_NEXT, PAPER_BTN_ICO, dp(38), dp(15), PAPER_BTN);
         nextBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { fireJsEvent("onNext", new JSObject()); } catch (Throwable t) {} }
         });
-        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(dp(38), dp(38));
         nextLp.leftMargin = dp(8);
         ctrlRow.addView(nextBtn, nextLp);
 
-        listBtn = new IconBtn(getContext(), ICONS_LIST, ICON_COLOR_MUTED, dp(40), dp(15), 0x00000000);
+        listBtn = new IconBtn(getContext(), ICONS_LIST, PAPER_BTN_ICO, dp(32), dp(13), PAPER_BTN);
         listBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { toggleMiniList(); } catch (Throwable t) {} }
         });
-        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(dp(32), dp(32));
         listLp.leftMargin = dp(8);
         ctrlRow.addView(listBtn, listLp);
 
         LinearLayout.LayoutParams ctrlLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        ctrlLp.topMargin = dp(14);
+        ctrlLp.topMargin = dp(10);
         cardUi.addView(ctrlRow, ctrlLp);
 
         card.addView(cardUi, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        /* 右下角缩放手柄（⤢ 用 expand 图标绘制，不用 emoji）
-           20261106 修复「缩放手柄遮挡右下角播放列表按钮」：
-           原 Gravity.BOTTOM|END 叠在控制键排的 listBtn 上，挡住点击。现移到卡片右侧
-           垂直居中（封面右侧空白处，卡片宽300/封面150居中 → 右侧约75dp空白），
-           既不挡播放列表按钮，也不挡头部「结束/收起」与左下角模式键。 */
-        IconBtn resizeHandle = new IconBtn(getContext(), ICONS_EXPAND, ICON_COLOR_MUTED, dp(32), dp(11), 0x66141019);
-        FrameLayout.LayoutParams rhLp = new FrameLayout.LayoutParams(dp(32), dp(32));
+        /* 右下角缩放手柄（浅色，贴在卡片右侧垂直居中，不挡控制键） */
+        IconBtn resizeHandle = new IconBtn(getContext(), ICONS_EXPAND, PAPER_FAINT, dp(28), dp(10), 0x00141019);
+        FrameLayout.LayoutParams rhLp = new FrameLayout.LayoutParams(dp(28), dp(28));
         rhLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
-        rhLp.rightMargin = dp(3);
+        rhLp.rightMargin = dp(2);
         card.addView(resizeHandle, rhLp);
         resizeHandle.setOnTouchListener(new View.OnTouchListener() {
             float sx = 0, sy = 0, baseScale = 1f;
@@ -829,6 +889,108 @@ public class BmMusicFloatPlugin extends Plugin {
         root.addView(cardHost, new FrameLayout.LayoutParams(cardNaturalW, cardNaturalH));
     }
 
+
+    /* 20261206：把「文字深浅 / 背景」两档真正落到大卡上。
+       以前只有迷你播放列表读了这两个值，大卡永远写死深色玻璃 ——
+       这就是玩家看到的「原生三级窗和软件内不是同一个东西」的根因。 */
+    private void applyCardTheme() {
+        try {
+            String key = bgMode + "|" + textMode;
+            if (key.equals(appliedThemeKey)) return;
+            appliedThemeKey = key;
+            boolean lightText = "light".equals(textMode);
+            if ("light".equals(bgMode)) {
+                themeCardTop = PAPER_TOP; themeCardBot = PAPER_BOT;
+                themeInk = PAPER_INK; themeDim = PAPER_DIM; themeFaint = PAPER_FAINT;
+                themeLine = PAPER_LINE; themeBtnBg = PAPER_BTN; themeBtnIco = PAPER_BTN_ICO;
+                themeLyricActive = PAPER_INK;
+            } else if ("dark".equals(bgMode)) {
+                themeCardTop = 0xFF1A2036; themeCardBot = 0xFF0B1020;
+                themeInk = 0xFFEEF2FC; themeDim = 0xFFA6B0C8; themeFaint = 0xFF8C96AE;
+                themeLine = 0x33BECDF0; themeBtnBg = 0x33FFFFFF; themeBtnIco = 0xFFE6E1F5;
+                themeLyricActive = 0xFFB8A6FF;
+            } else { // glass：半透明底，深浅跟随文字档
+                int base = lightText ? 0xE6222030 : 0xE60A0E1A;
+                themeCardTop = base; themeCardBot = base;
+                themeInk = lightText ? 0xFFF2F5FF : 0xFFEEF2FC;
+                themeDim = lightText ? 0xFFC3CBE2 : 0xFFA6B0C8;
+                themeFaint = lightText ? 0xFF9AA3BC : 0xFF8C96AE;
+                themeLine = 0x33FFFFFF; themeBtnBg = 0x33FFFFFF; themeBtnIco = 0xFFE6E1F5;
+                themeLyricActive = 0xFFB8A6FF;
+            }
+            boolean paper = "light".equals(bgMode);
+
+            if (cardBox != null) {
+                GradientDrawable g = new GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR, new int[]{themeCardTop, themeCardBot});
+                g.setCornerRadius(dp(16));
+                g.setStroke(dp(1), themeLine);
+                cardBox.setBackground(g);
+            }
+            if (cardTitle != null) cardTitle.setTextColor(themeInk);
+            if (cardArtist != null) cardArtist.setTextColor(themeDim);
+            if (cardLabel != null) cardLabel.setTextColor(themeInk);
+            if (cardTogetherTime != null) cardTogetherTime.setTextColor(themeDim);
+            if (cardLyric != null) cardLyric.setTextColor(themeFaint);
+            if (cardLyricLines != null) cardLyricLines.setTextColor(themeFaint);
+            if (cardAvStar != null) cardAvStar.setTextColor(paper ? PAPER_ACCENT : ACCENT);
+            if (cardCollapseBtn != null) cardCollapseBtn.setTheme(themeDim, 0x00000000);
+            if (cardCoverPlaceholder != null) cardCoverPlaceholder.setTextColor(themeFaint);
+
+            /* 结束键：内部是 rgba(192,106,90,.16) 底 + #c06a5a 字 + 同色 1px 描边胶囊 */
+            if (cardEndBtn != null) {
+                GradientDrawable endBg = new GradientDrawable();
+                endBg.setCornerRadius(dp(999));
+                if (paper) {
+                    endBg.setColor(0x29C06A5A);
+                    endBg.setStroke(dp(1), 0x40C06A5A);
+                    cardEndBtn.setTextColor(PAPER_END);
+                } else {
+                    endBg.setColor(0x33FF8A8A);
+                    endBg.setStroke(dp(1), 0x33FF8A8A);
+                    cardEndBtn.setTextColor(0xFFFF8A8A);
+                }
+                cardEndBtn.setBackground(endBg);
+            }
+
+            if (modeBtn != null) modeBtn.setTheme(themeBtnIco, themeBtnBg);
+            if (prevBtn != null) prevBtn.setTheme(themeBtnIco, themeBtnBg);
+            if (nextBtn != null) nextBtn.setTheme(themeBtnIco, themeBtnBg);
+            if (listBtn != null) listBtn.setTheme(themeBtnIco, themeBtnBg);
+            if (ppBtn != null) ppBtn.setTheme(paper ? PAPER_ACCENT : ACCENT, paper ? 0xFFFFFDFA : ACCENT);
+
+            if (progressTrack != null) {
+                GradientDrawable tb = new GradientDrawable();
+                tb.setColor(themeLine);
+                tb.setCornerRadius(dp(2));
+                progressTrack.setBackground(tb);
+            }
+            if (progressThumb != null) {
+                GradientDrawable th = new GradientDrawable();
+                th.setShape(GradientDrawable.OVAL);
+                th.setColor(paper ? PAPER_ACCENT : ACCENT);
+                th.setStroke(dp(2), 0xFFFFFFFF);
+                progressThumb.setBackground(th);
+            }
+            if (progCurText != null) progCurText.setTextColor(themeDim);
+            if (progDurText != null) progDurText.setTextColor(themeDim);
+
+            /* 二级窗同步：软件内二级窗也是同一套底/字，不能一级浅、二级深 */
+            if (miniView instanceof ViewGroup) {
+                GradientDrawable mb = new GradientDrawable();
+                mb.setColor(paper ? 0xF2FDF9F3 : ("dark".equals(bgMode) ? 0xF20A0E1A : themeCardTop));
+                mb.setCornerRadius(dp(20));
+                mb.setStroke(dp(1), themeLine);
+                miniView.setBackground(mb);
+            }
+            if (miniTitle != null) miniTitle.setTextColor(themeInk);
+            if (miniArtist != null) miniArtist.setTextColor(themeDim);
+            if (miniLyric != null) miniLyric.setTextColor(themeFaint);
+            if (miniPpBtn != null) miniPpBtn.setTheme(paper ? PAPER_ACCENT : ACCENT, paper ? 0xFFF1EBE3 : 0x33FFFFFF);
+            if (miniCollapseBtn != null) miniCollapseBtn.setTheme(themeDim, 0x00000000);
+        } catch (Throwable t) {}
+    }
+
     /* —— 进度条（可拖动 seek） —— */
     private void buildProgress(LinearLayout parent) {
         LinearLayout progRow = new LinearLayout(getContext());
@@ -838,7 +1000,7 @@ public class BmMusicFloatPlugin extends Plugin {
         progLp.topMargin = dp(10);
         progLp.bottomMargin = dp(4);
 
-        progCurText = makeText(10, 0xFF9A92B5, false);
+        progCurText = makeText(10, themeDim, false);   // 20261206：跟随主题（纸底是灰褐）
         progCurText.setText("00:00");
         progRow.addView(progCurText);
 
@@ -852,7 +1014,7 @@ public class BmMusicFloatPlugin extends Plugin {
 
         progressTrack = new View(getContext());
         GradientDrawable trackBg = new GradientDrawable();
-        trackBg.setColor(0x33FFFFFF);
+        trackBg.setColor(themeLine);   // 20261206：3dp 细轨，纸底是一条淡墨线
         trackBg.setCornerRadius(dp(2));
         progressTrack.setBackground(trackBg);
         FrameLayout.LayoutParams trackLp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4));
@@ -862,7 +1024,8 @@ public class BmMusicFloatPlugin extends Plugin {
         progressThumb = new FrameLayout(getContext());
         GradientDrawable thumbBg = new GradientDrawable();
         thumbBg.setShape(GradientDrawable.OVAL);
-        thumbBg.setColor(ACCENT);
+        thumbBg.setColor(themeCardTop == PAPER_TOP ? PAPER_ACCENT : ACCENT);
+        thumbBg.setStroke(dp(2), 0xFFFFFFFF);   // 与内部一致：白边圆点
         progressThumb.setBackground(thumbBg);
         FrameLayout.LayoutParams thumbLp = new FrameLayout.LayoutParams(dp(16), dp(16));
         thumbLp.gravity = Gravity.CENTER_VERTICAL;
@@ -906,7 +1069,7 @@ public class BmMusicFloatPlugin extends Plugin {
             }
         });
 
-        progDurText = makeText(10, 0xFF9A92B5, false);
+        progDurText = makeText(10, themeDim, false);
         progDurText.setText("00:00");
         progRow.addView(progDurText);
 
@@ -984,6 +1147,23 @@ public class BmMusicFloatPlugin extends Plugin {
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(inner, inner);
             lp.gravity = Gravity.CENTER;
             addView(iconView, lp);
+        }
+
+        /* 20261206：运行时换色（软件内改文字深浅/背景时，控制键要跟着换底与图标色）。 */
+        void setTheme(int newIconColor, int bgColor) {
+            try {
+                iconColor = newIconColor;
+                iconView.color = newIconColor;
+                iconView.invalidate();
+                if (bgColor == 0x00000000) {
+                    setBackground(null);
+                } else {
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(bgColor);
+                    setBackground(bg);
+                }
+            } catch (Throwable t) {}
         }
 
         void setIcon(String pathData) {
@@ -1447,7 +1627,7 @@ public class BmMusicFloatPlugin extends Plugin {
                 String line = lyricTexts.get(i);
                 int len = line.length();
                 if (s >= 0 && i >= s && i <= e) {
-                    ss.setSpan(new android.text.style.ForegroundColorSpan(0xFFB8A6FF), offset, offset + len, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    ss.setSpan(new android.text.style.ForegroundColorSpan(themeLyricActive), offset, offset + len, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     ss.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), offset, offset + len, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                     /* 译文行（整组的第二行起）小一号，和原文一眼分得开 */
                     if (i > s) {
@@ -1820,7 +2000,8 @@ public class BmMusicFloatPlugin extends Plugin {
         FrameLayout slot = new FrameLayout(getContext());
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(ACCENT);
+        /* 20261206：头像底色改浅（软件内 .bm-float-avatar 底色是 --bm-ink-faint，不是主紫） */
+        bg.setColor(0xFFE9E3D9);
         slot.setBackground(bg);
         slot.setOutlineProvider(new ViewOutlineProvider() {
             @Override
@@ -1831,7 +2012,7 @@ public class BmMusicFloatPlugin extends Plugin {
         slot.setClipToOutline(true);
         TextView letter = new TextView(getContext());
         letter.setTag("bm-av-letter");
-        letter.setTextColor(Color.WHITE);
+        letter.setTextColor(0xFF5A5348);
         letter.setTextSize(TypedValue.COMPLEX_UNIT_SP, Math.max(11, sizePx * 0.42f));
         letter.setGravity(Gravity.CENTER);
         letter.setText(name != null && name.length() > 0 ? String.valueOf(name.charAt(0)) : "?");

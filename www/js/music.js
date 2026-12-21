@@ -3892,6 +3892,9 @@ window.bmMusicUI = (function () {
         </div>
       </div>`;
     document.body.appendChild(card);
+    /* 20261204：邀请卡进聊天流里没有任何痕迹，AI 下一轮会完全不知道自己邀请过玩家。
+       这里往「角色主动行为账本」里记一条，由 app.js 注入给 AI（不占 UI）。 */
+    try { if (typeof window.bmActLogAdd === 'function') window.bmActLogAdd(charId, '主动邀请玩家一起听歌（弹出了听歌邀请卡）'); } catch (e) {}
     const close = () => card.remove();
     card.querySelector('.bm-invite-mask').onclick = close;
     card.querySelector('#bm-invite-no').onclick = () => {
@@ -3905,6 +3908,7 @@ window.bmMusicUI = (function () {
     card.querySelector('#bm-invite-yes').onclick = () => {
       close();
       startTogether(charId);
+      try { if (typeof window.bmActLogAdd === 'function') window.bmActLogAdd(charId, '邀请玩家一起听歌，玩家答应了，你们正在一起听歌'); } catch (e) {}
       if (window.miniToast) miniToast(`已和 ${c.name || 'TA'} 一起听歌`);
     };
   }
@@ -9904,6 +9908,23 @@ window.bmMusicUI = (function () {
       } catch (e) {}
     });
     reg('onList', () => { /* 原生列表由插件自绘，无需 JS 处理 */ });
+    /* 20261206：原生大卡上的 Aa 键（软件内是「文字深浅 × 背景」小浮窗，原生按四档循环）。
+       原生已先本地换好色，这里只负责落库 + 把整套状态推回去，保证下次开窗 / 软件内设置同步。 */
+    reg('onStyle', async (info) => {
+      try {
+        const b = info && info.bgMode;
+        const t = info && info.textMode;
+        if (b && ['glass', 'light', 'dark'].indexOf(b) >= 0) {
+          _floatBgModeCache = b;
+          await setSetting('musicFloatBg', b);
+        }
+        if (t && ['light', 'dark'].indexOf(t) >= 0) {
+          _floatTextModeCache = t;
+          await setSetting('musicFloatText', t);
+        }
+        pushNativeState(false);
+      } catch (e) {}
+    });
     reg('onEnd', () => { endTogether(); });
     reg('onSelect', (info) => {
       try {

@@ -34,11 +34,22 @@ public class BmBackgroundReceiver extends BroadcastReceiver {
     /** 四季内容类任务类别：与私聊（proactive/summon/...）完全分开，且不产生任何通知 */
     private static final String SEASON_NOTE_KIND = "seasonNote";   // 四季 · 留言
     private static final String SEASON_CARE_KIND = "seasonCare";   // 四季 · 照料
+    /* 20261205：私聊「主动消息」任务（随机固定间隔 / 固定间隔共用）。
+       这类任务的通知由 JS 那边原有的 LocalNotifications 预排闹钟负责（那条链路没动），
+       这里只负责「唤醒 JS 生成消息 / 回前台补处理」。
+       如果这里也弹一张引导通知，同一时刻就会冒出两条一模一样的「TA 发来消息」，
+       所以它同样进「不发引导通知」名单。 */
+    private static final String PROACTIVE_MSG_KIND = "proactiveMsg";
     private static final String CHANNEL_NAME = "白日梦后台消息";
 
     /** 四季的「内容类」任务（留言 / 照料）：只在四季里留痕，不属于通知类 */
     private static boolean isSeasonContentKind(String kind) {
         return SEASON_NOTE_KIND.equals(kind) || SEASON_CARE_KIND.equals(kind);
+    }
+
+    /** 通知由别的链路负责、这里绝不能再弹的任务（避免同一时刻双通知） */
+    private static boolean isSilentKind(String kind) {
+        return isSeasonContentKind(kind) || PROACTIVE_MSG_KIND.equals(kind);
     }
 
     @Override
@@ -82,7 +93,9 @@ public class BmBackgroundReceiver extends BroadcastReceiver {
             // WebView 不可用 → 保留 pending 等回前台 recoverDue 处理。
             // 四季的内容类任务（kind=seasonNote / seasonCare）玩家明确要求**不是通知类**，
             // 不许弹任何通知，也不许借用私聊那条「TA 发来消息」的引导通知。
-            if (!isSeasonContentKind(task.kind)) {
+            // 20261205：主动消息任务（kind=proactiveMsg）同理——它的通知由 JS 的 LocalNotifications
+            //   预排闹钟负责，这里再弹就是同一时刻两条一样的通知。
+            if (!isSilentKind(task.kind)) {
                 sendGuideNotification(context, task);
             }
         }

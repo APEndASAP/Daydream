@@ -231,6 +231,19 @@ input, textarea { user-select: text; }
 }
 .icon-btn:active { transform: scale(0.9); background: var(--card); }
 .icon-btn.active { background: var(--purple-dim); color: var(--purple); }
+/* 20261215：关系网顶栏 —— 标题不换行；「星图 / 分组 / 批量管理」改圆形图标按钮
+   （原来文字按钮在窄屏把「关系网」挤成两行；图标按钮省出约 120px）。 */
+.rel-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 16px;
+}
+.rel-head-t {
+  flex: 1 1 auto; min-width: 0;
+  font-size: 18px; font-weight: 600; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.rel-head-acts { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.rel-head-acts .icon-btn { width: 34px; height: 34px; color: var(--text); }
 
 /* 底部导航栏（3.1：无毛玻璃，纯色半透明；玻璃模式下滑为透明胶囊） */
 .tabbar {
@@ -1544,10 +1557,11 @@ body.td-gray .cp-hero {
   text-align: center;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
   transition: transform 0.32s cubic-bezier(.2,.8,.3,1);
-  pointer-events: auto;
+  /* 20261221d：收起时绝不拦触摸（避让顶部导航栏后，残留在屏内的收起态也不能挡按钮） */
+  pointer-events: none;
   cursor: default;
 }
-#top-banner.show { transform: translateX(-50%) translateY(0); }
+#top-banner.show { transform: translateX(-50%) translateY(0); pointer-events: auto; }
 #top-banner .tb-sub { font-size: 12px; color: var(--text-tertiary); margin-top: 2px; }
 
 /* 图标红点（未读提醒，20260929au） */
@@ -3259,6 +3273,17 @@ body.theme-light.callg-mid #call-box.call-glass {
   width: 100%; height: 100%; border: 0;
   display: block; background: #f6f4ef;
 }
+/* 20261213：关系星图 —— 独立单页 deploy/www/network/index.html，全屏层盖在最上层。
+   固定深色星空底（星图本来就该是夜空），不跟随浅色主题，保证星线与星名可读。 */
+#relmap-layer {
+  position: fixed; inset: 0; z-index: 132;
+  display: none; background: #07060e;
+}
+#relmap-layer.show { display: block; }
+#relmap-layer iframe {
+  width: 100%; height: 100%; border: 0;
+  display: block; background: #07060e;
+}
 /* 悬浮窗2号浮游：层穿透，玩家可直接点按底下的功能界面继续使用 */
 #call-layer.call-float2 { pointer-events: none; background: transparent; }
 #call-layer.call-float2 #call-box { pointer-events: auto; }
@@ -4310,23 +4335,44 @@ body.theme-light .checkin-loc-pos { color: #6a54c4; }
    ⇒ 按早期观感提亮：背景 #57486f→#3b3153→#302747 三档渐变、边框 16%→38%、补内外阴影。 */
 .letter-card {
   background: linear-gradient(150deg, #57486f 0%, #3b3153 55%, #302747 100%);
+  /* 20261213：兜底色（必须写在 background 简写之后，否则会被简写重置成 transparent）。
+     万一某帧渐变纹理仍没画出来，也只会是中间那档紫，绝不会整块变白。 */
+  background-color: #3b3153;
   border: 1px solid rgba(167, 139, 250, 0.38); border-radius: 16px; padding: 14px 16px;
   min-width: 210px; cursor: pointer; position: relative;
-  /* 20261122b：这里原本是 overflow:hidden，已去掉 —— 真机上「书信封面有时有有时没有、
-     滚动时消失、滚回来又出现」就是它引起的：Android WebView 会为
-     「overflow:hidden + border-radius + 子元素 clip-path」单独开裁剪合成层，
-     这一层的纹理在滚动/滚动停止时可能被回收，表现就是紫色背景整块变透明、文字照常显示。
-     去掉后不再需要父级裁剪：信封盖 .lc-flap 自己按圆角裁（见下一条规则），
-     其余绝对定位元素（未读红点 / 火漆印）本来就在卡片内部，不会溢出。 */
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+  /* 20261213：把 overflow:hidden 恢复回来。11-22b 认为它是元凶，实测（玩家反馈去掉后照样闪）
+     不成立；真正的分水岭是 11-18b 同时加的 inset 阴影（见下面 box-shadow 的说明）。
+     恢复后卡片回到 11-17c 的稳定结构：子元素（信封盖 clip-path / 火漆印 filter）
+     由父级统一裁剪，不再各自开独立裁剪层。信封盖已自带顶部圆角，观感零变化。 */
+  overflow: hidden;
+  /* 20261122b 旧注（结论已被 20261213 推翻，保留备查）：这里原本是 overflow:hidden，已去掉 ——
+     真机上「书信封面有时有有时没有、滚动时消失、滚回来又出现」就是它引起的…… */
+  /* 20261213 根因：background:linear-gradient + box-shadow 的 inset 高光，会让 WebView
+     把这一张卡拆成两个绘制通道（背景渐变一层、内阴影一层）。在
+     -webkit-overflow-scrolling:touch 的滚动容器里，这类多通道元素的离屏纹理
+     会在滚动中被回收，重光栅化之前的若干帧就是「文字还在、紫底没了」。
+     11-17c 没有 box-shadow，所以从不闪 —— 这就是「以前稳定」的全部原因。
+     修法：inset 高光拆给 ::before（1px 顶边，视觉效果完全等价），
+     外阴影保留（普通外阴影与背景同通道绘制，不拆层）。 */
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  /* 20261213：圆角裁剪由 overflow:hidden 统一承担，其余绝对定位元素（未读红点 / 火漆印）
+     本来就在卡片内部，不会溢出。 */
+}
+/* 20261213：等价于原 inset 0 1px 0 rgba(255,255,255,.10) 的顶边高光。
+   单层半透明色块，不参与阴影通道，不额外提层。 */
+.letter-card::before {
+  content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px;
+  background: rgba(255, 255, 255, 0.10);
+  pointer-events: none;
 }
 .letter-card .lc-flap {
   position: absolute; top: 0; left: 0; right: 0; height: 46%;
   /* 20261118：跟着卡片一起提亮（原 .14 在提亮后的底上看不出信封盖） */
   background: linear-gradient(180deg, rgba(196, 181, 253, 0.26), rgba(196, 181, 253, 0.02));
   clip-path: polygon(0 0, 100% 0, 50% 100%);
-  /* 20261122b：父级不再 overflow:hidden，这里补上顶部圆角，保证信封盖不越出卡片轮廓 */
-  border-radius: 15px 15px 0 0;
+  /* 20261122b 曾在父级去掉 overflow 后补过 border-radius:15px 15px 0 0；
+     20261213 父级 overflow:hidden 已恢复，圆角由父级统一裁剪，这里不再需要 —
+     去掉它可避免 clip-path + border-radius 同时作用于一个子元素（WebView 会为此单独开遮罩层）。 */
   pointer-events: none;
 }
 .letter-card .lc-tag { font-size: 11px; color: var(--purple-soft); letter-spacing: 2px; margin-bottom: 6px; }
@@ -6537,6 +6583,46 @@ body.theme-light.tl-lotus .btn > span[style*="--purple"],
 body.theme-light.tl-sakura .btn > span[style*="--purple"] {
   color: currentColor !important;
 }
+
+/* 20261213（玩家反馈：浅色系 / 撞色主题下，占卜「问题总结 · 解牌思路」看不清）
+   ----------------------------------------------------------------------------
+   根因两条，都在「颜色」上，与字号、间距、布局无关：
+   ① 撞色三款里 --purple 本身就是浅色（蓝粉 #88b9e6、夏日清荷 #5bc2ad），
+      而占卜的「AI 主动问你」「你的补充」小标题、虚线框恰好都用 var(--purple)，
+      压在 #fdf0f2 / #f6cddd 这类浅粉卡片上等于隐形；
+   ② 正文用 --text-secondary(72%)、思路用 --text-tertiary(55%)，
+      在撞色的粉/薄荷底上 12px 一行行小字发虚（对比度不足 4.5:1）。
+   修法：**只换文字/描边颜色，一律不超过 --text / --text-secondary 这两档**，
+   字号、行高、字距、边框宽度、圆角、隐藏/展开逻辑全部保持原样。
+   作用域严格限定 .divi-*（占卜结果区），深色主题完全不受影响。 */
+body.theme-light .divi-h { color: var(--text); }
+body.theme-light .divi-sec p { color: var(--text); }
+body.theme-light .divi-round-no { color: var(--text-secondary); }
+body.theme-light .divi-think { border-color: rgba(0, 0, 0, 0.22); }
+body.theme-light .divi-think summary { color: var(--text); }
+body.theme-light .divi-think p { color: var(--text); }
+body.theme-light .divi-ask { border-color: rgba(0, 0, 0, 0.26); }
+body.theme-light .divi-ask-t { color: var(--text); }
+body.theme-light .divi-ask-q { color: var(--text); }
+body.theme-light .divi-note-me span { color: var(--text); }
+body.theme-light .divi-note-me p { color: var(--text); }
+body.theme-light .divi-rel { color: var(--text-secondary); }
+body.theme-light .divi-err { color: var(--text-secondary); }
+body.theme-light .divi-loading { color: var(--text-secondary); }
+/* 蓝粉撞色的卡片底是 #88b9e6（中调蓝），--text(#35507a) 压上去只有约 3.9:1，
+   仍达不到正文 4.5:1 —— 这一款在占卜结果区单独再压深一档。 */
+body.theme-light.tl-berryblue .divi-h,
+body.theme-light.tl-berryblue .divi-sec p,
+body.theme-light.tl-berryblue .divi-think summary,
+body.theme-light.tl-berryblue .divi-think p,
+body.theme-light.tl-berryblue .divi-ask-t,
+body.theme-light.tl-berryblue .divi-ask-q,
+body.theme-light.tl-berryblue .divi-note-me span,
+body.theme-light.tl-berryblue .divi-note-me p,
+body.theme-light.tl-berryblue .divi-round-no,
+body.theme-light.tl-berryblue .divi-rel,
+body.theme-light.tl-berryblue .divi-err,
+body.theme-light.tl-berryblue .divi-loading { color: #16283d; }
 
 /* 蓝粉：按钮内的图标跟随文字后，按钮底再压深一档 ——
    #88b9e6 上压深蓝字仍有 4:1 上下，但整块偏「糊」，压到 #7fb3e0 更利落。 */
