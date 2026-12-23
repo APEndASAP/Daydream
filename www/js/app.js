@@ -373,6 +373,8 @@ async function init() {
     setTimeout(() => { try { warmupChatReads(); } catch (e) {} }, 1500);
     // 20261115b：网页端「太久没导出」提示（APP 端内部会直接 return）
     setTimeout(() => { try { maybeShowExportReminder(); } catch (e) {} }, 2500);
+    // 20261224：平安夜当天临时小提醒——去入梦签玩「做苹果派」小游戏（短暂出现后自动消失）
+    setTimeout(() => { try { maybeShowPieGameReminder(); } catch (e) {} }, 2600);
     startProactiveTimer(); // 5.3 主动发消息
     startStatusTimer();    // 7 聊天页顶部状态按时段自动换
     startDayRolloverTimer(); // 8 聊天天数过零点自动 +1
@@ -20475,6 +20477,61 @@ function bindEvents() {
 async function showTodayCardModal() {
   const d = await getTodayCard();
   openDailyCardModal(d, closeModal);
+}
+
+/* 20261224：平安夜当天的临时小提醒 —— 只短暂出现约 6 秒就自动收起，不常驻。
+   目的：提醒玩家今天去入梦签里玩「做苹果派」小游戏（点胶囊可直接打开今天的入梦签）。
+   只在 12 月 24 日触发；若已经给角色送过苹果派（有 hasPie_ 标记）就不再打扰；
+   若当前有弹窗/浮层（入梦签/送礼选人等）开着，先等它关掉再出现。 */
+let _pieGameRemindBusy = false;
+function maybeShowPieGameReminder() {
+  try {
+    const now = new Date();
+    if (now.getMonth() !== 11 || now.getDate() !== 24) return;
+    if (_pieGameRemindBusy || document.getElementById('pie-remind')) return;
+    _pieGameRemindBusy = true;
+    let tries = 0;
+    const attempt = async () => {
+      try {
+        if (++tries > 15) { _pieGameRemindBusy = false; return; }
+        /* 已经送过苹果派 → 不提醒 */
+        let done = false;
+        try {
+          const kv = await idbGetAll('kv');
+          done = (kv || []).some(function (r) {
+            return r && typeof r.key === 'string' && r.key.indexOf('hasPie_') === 0;
+          });
+        } catch (e) {}
+        if (done) { _pieGameRemindBusy = false; return; }
+        if (document.querySelector('#modal-mask.show, .apg-mask.show')) {
+          setTimeout(attempt, 1200);
+          return;
+        }
+        /* 开屏动画还没结束时先不抢镜 */
+        try {
+          const _sp = document.getElementById('bm-splash-host');
+          if (_sp && _sp.offsetParent !== null) { setTimeout(attempt, 1200); return; }
+        } catch (e) {}
+        const el = document.createElement('div');
+        el.id = 'pie-remind';
+        el.innerHTML = '平安夜，去入梦签做一只苹果派吧<span class="pr-go">去看看 ›</span>';
+        el.onclick = function () {
+          el.classList.remove('show');
+          clearTimeout(el._t);
+          setTimeout(function () { try { el.remove(); } catch (e) {} }, 360);
+          try { showTodayCardModal(); } catch (e) {}
+        };
+        document.body.appendChild(el);
+        try { _positionTopBanner(el); } catch (e) {}
+        requestAnimationFrame(function () { el.classList.add('show'); });
+        el._t = setTimeout(function () {
+          el.classList.remove('show');
+          setTimeout(function () { try { el.remove(); } catch (e) {} }, 360);
+        }, 6000);
+      } catch (e) { _pieGameRemindBusy = false; }
+    };
+    setTimeout(attempt, 300);
+  } catch (e) {}
 }
 
 /* ---------- 字卡库管理弹窗 ---------- */
@@ -47817,6 +47874,32 @@ const APPLE_GIFT_GRACE_DAYS = 0;
 const _appleGiftMarked = Object.create(null);
 let _appleGiftSweepBusy = false;
 
+/* 20261224：旧版本（12-21 之前）送苹果派只往会话里写了一条 pieCard 消息，
+   既没写 kv 的 hasPie_ 标记，也没往记忆宫殿写 pal_pie_ 条目。
+   玩家更新到新版后必须能把「平安夜已经送过派」认出来，否则元旦的苹果礼会漏人：
+   这里每个会话扫一次 messages，凡是 type=pieCard、from=me 的记录，
+   给对应角色补写 hasPie_<charId> 标记（只补一次，已有的不覆盖）。 */
+let _pieMarkBackfillDone = false;
+async function _backfillPieMarksFromMessages() {
+  if (_pieMarkBackfillDone) return;
+  try {
+    const msgs = await idbGetAll('messages');
+    const hit = Object.create(null);
+    (msgs || []).forEach(function (m) {
+      if (!m || m.type !== 'pieCard' || !m.charId || m.from === 'them') return;
+      const t = Number(m.time) || Date.now();
+      if (!hit[m.charId] || t > hit[m.charId]) hit[m.charId] = t;
+    });
+    for (const cid in hit) {
+      try {
+        const old = await getSetting('hasPie_' + cid, 0);
+        if (!old) await setSetting('hasPie_' + cid, hit[cid]);
+      } catch (e) {}
+    }
+    _pieMarkBackfillDone = true;
+  } catch (e) {}
+}
+
 function _appleByKey(key) {
   try {
     return BM_APPLES.APPLES.find(function (a) { return a.key === key; }) || null;
@@ -48090,6 +48173,8 @@ async function _appleGiftForChar(c, year) {
    剩下的下一拍继续（没落标记的角色会被再次检查，天然幂等）。 */
 async function _appleGiftSweep() {
   if (_appleGiftSweepBusy) return;
+  /* 20261224：先补旧版本漏写的「平安夜送过派」标记（每会话一次，非元旦也只跑这一下） */
+  await _backfillPieMarksFromMessages();
   const now = new Date();
   /* 只在元旦当天触发（玩家口径「元旦当天」）。
      宽限天数默认 0 = 过期不补；要补就把这个数改成 1~3（按天算）。 */
@@ -48102,6 +48187,7 @@ async function _appleGiftSweep() {
   try {
     const year = now.getFullYear();
     let palAll = null;
+    let msgAll = null;
     const t0 = Date.now();
     for (const c of characters) {
       if (Date.now() - t0 > 45000) break;
@@ -48122,6 +48208,19 @@ async function _appleGiftSweep() {
           gotPie = (palAll || []).some(function (e) {
             return e && e.charId === c.id && typeof e.id === 'string' && e.id.indexOf('pal_pie_') === 0;
           });
+        }
+        if (!gotPie) {
+          /* 20261224 兜底：旧版本送派只留在会话里的 pieCard 消息，补写标记后认定送过 */
+          if (msgAll === null) {
+            try { msgAll = await idbGetAll('messages'); } catch (e) { msgAll = []; }
+          }
+          const hit = (msgAll || []).find(function (m) {
+            return m && m.type === 'pieCard' && m.charId === c.id && m.from !== 'them';
+          });
+          if (hit) {
+            gotPie = true;
+            try { await setSetting('hasPie_' + c.id, Number(hit.time) || Date.now()); } catch (e) {}
+          }
         }
         if (!gotPie) continue;
         await _appleGiftForChar(c, year);
