@@ -537,7 +537,11 @@ function render(c, t){
   const bigD = blobD(s.bx, s.by, RB, s.bAng, s.bDent, .015, s.bEx, s.bEy, s.bSig);
   c.big.setAttribute('d', bigD);
   if (c.bigClip) c.bigClip.setAttribute('d', bigD);
-  c.small.setAttribute('d', blobD(s.ax, s.ay, s.sr, s.aAng, s.aDent, .012, s.aEx, s.aEy, s.aSig));
+  const smallD = blobD(s.ax, s.ay, s.sr, s.aAng, s.aDent, .012, s.aEx, s.aEy, s.aSig);
+  c.small.setAttribute('d', smallD);
+  /* 20261223c：头像层与球轮廓逐帧同形（开了「显示玩家和角色的头像」才存在） */
+  if (c._avBig) c._avBig.setAttribute('d', bigD);
+  if (c._avSmall) c._avSmall.setAttribute('d', smallD);
   /* ★ 20261117 玩家定案（最终口径）：嘟嘴必须**和球身同色**。
      原话：「两瓣唇你就不能给它用相同的球的颜色吗？你非得用不同的颜色，
      我不是说让它们融合到一起吗？就和猫猫的那个嘴努子一样。我是说那个形状。」
@@ -729,6 +733,66 @@ function render(c, t){
 let grid = null;
 let initiator = 'char';
 
+/* 20261223c：戳一戳头像替换 —— 把头像裁进球轮廓里（objectBoundingBox pattern），
+   叠一层与 big / small 同路径的 .av 元素；球的颜色、手臂、爱心都保持原样。 */
+let _avUid = 0;
+function _avPattern(svg, url){
+  try{
+    if (!url) return '';
+    let defs = svg.querySelector('defs');
+    if (!defs){ defs = document.createElementNS(NS, 'defs'); svg.insertBefore(defs, svg.firstChild); }
+    const id = 'apav' + (++_avUid);
+    const pat = document.createElementNS(NS, 'pattern');
+    pat.setAttribute('id', id);
+    pat.setAttribute('patternUnits', 'objectBoundingBox');
+    pat.setAttribute('patternContentUnits', 'objectBoundingBox');
+    pat.setAttribute('width', '1'); pat.setAttribute('height', '1');
+    const img = document.createElementNS(NS, 'image');
+    img.setAttribute('x', '0'); img.setAttribute('y', '0');
+    img.setAttribute('width', '1'); img.setAttribute('height', '1');
+    img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+    img.setAttribute('href', url);
+    pat.appendChild(img);
+    defs.appendChild(pat);
+    return 'url(#' + id + ')';
+  }catch(e){ return ''; }
+}
+function _applyAvatars(c, av){
+  try{
+    if (!av || !c || !c.svg) return;
+    if (av.big && c.big){
+      const f = _avPattern(c.svg, av.big);
+      if (f){
+        const p = document.createElementNS(NS, 'path');
+        p.setAttribute('class', 'av av-big');
+        p.style.fill = f;
+        c.big.parentNode.insertBefore(p, c.big.nextSibling);
+        c._avBig = p;
+      }
+    }
+    if (av.small && c.small){
+      const f = _avPattern(c.svg, av.small);
+      if (f){
+        const p = document.createElementNS(NS, 'path');
+        p.setAttribute('class', 'av av-small');
+        p.style.fill = f;
+        c.small.parentNode.insertBefore(p, c.small.nextSibling);
+        c._avSmall = p;
+      }
+    }
+    /* 20261223e/h：头像模式下只把嘴唇（嘟嘴两瓣 + 浅沟）压到球体与头像层后面，由球面挡住
+       —— 不然同色的嘴唇贴在头像脸上很吓人。
+       手臂/手掌保持原来的图层：抱抱、牵手、捏捏、生气、摸摸头的手都要看得见，
+       不能一起压到球后面（否则手全被球挡住）。 */
+    if (c.big && c.big.parentNode === c.svg){
+      const behind = [c.poutU, c.poutL, c.poutSeam];
+      behind.forEach(el => {
+        try { if (el && el.parentNode === c.svg) c.svg.insertBefore(el, c.big); } catch (e) {}
+      });
+    }
+  }catch(e){}
+}
+
 window.bmPokePlay = function(host, id, side, atT){
   const anim = ANIMS.find(a => a.id === id) || ANIMS[0];
   /* 大球在哪一侧决定镜像：预览里 side>0 = 大球在右（角色主动那颗在左） */
@@ -752,6 +816,13 @@ window.bmPokePlay = function(host, id, side, atT){
   if (c.side > 0){ c.bx0 = 16.4; c.ax0 = 4.2; }
   else { c.bx0 = 7.6; c.ax0 = 19.8; }
   layout(c);
+  /* 20261223c：织梦点 → 戳一戳 → 显示玩家和角色的头像（side>0 角色小球/玩家大球，side<0 反之） */
+  try {
+    const av = (typeof window.bmPokeAvatarUrls === 'function')
+      ? window.bmPokeAvatarUrls(side, (host.dataset && host.dataset.charId) || '')
+      : null;
+    if (av) _applyAvatars(c, av);
+  } catch (e) {}
 
   /* 调试用：传第 4 个参数（0~1）就只渲染那一帧并停住，方便截图核对形体 */
   if (typeof atT === 'number'){

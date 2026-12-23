@@ -591,7 +591,8 @@ select.input option:checked { color: #fff; }
 .msg-row .bubble {
   max-width: 72%;
   padding: 11px 14px;
-  border-radius: 18px;
+  /* 20261223c 织梦点·气泡：圆角可调（--bubble-radius 由 applyBubbleShape 写入，默认 18px 不变） */
+  border-radius: var(--bubble-radius, 18px);
   font-size: 15px;
   line-height: 1.55;
   word-break: break-word;
@@ -600,12 +601,14 @@ select.input option:checked { color: #fff; }
 .msg-row.them .bubble {
   background: var(--bubble-them, var(--bg-elevated));
   color: var(--bubble-them-text, var(--text));
-  border-top-left-radius: 6px;
+  /* 左侧气泡外侧上方的小尖角（默认 6px；关闭尖角时 JS 会把它写成与圆角相同） */
+  border-top-left-radius: var(--bubble-tail, 6px);
 }
 .msg-row.me .bubble {
   background: var(--bubble-me, var(--purple));
   color: var(--bubble-me-text, #141019);
-  border-top-right-radius: 6px;
+  /* 右侧气泡外侧上方的小尖角 */
+  border-top-right-radius: var(--bubble-tail, 6px);
 }
 
 /* 聊天输入栏（无毛玻璃） */
@@ -1516,53 +1519,76 @@ body.td-gray .cp-hero {
 /* 悬停反馈：关系网角色行 */
 .rel-pick:hover { background: var(--card); }
 
-/* 轻提示（不阻断操作，不会顶掉当前弹窗） */
+/* 轻提示（不阻断操作，不会顶掉当前弹窗）
+   20261223d：从底部（bottom:90px）挪到顶部导航栏下方，与 #top-banner 同一位置、同款小胶囊；
+   --tb-top 由 _positionTopBanner() 写入「当前可见顶栏底边 + 8px」，出现一下（1.8s）就收起。 */
 #mini-toast {
   position: fixed;
+  top: 0;
+  --tb-top: 0px;
   left: 50%;
-  bottom: 90px;
-  transform: translateX(-50%) translateY(10px);
+  transform: translateX(-50%) translateY(calc(-100% - var(--tb-top, 0px) - 16px));
   background: var(--bg-elevated-2);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 20px;
-  padding: 9px 20px;
-  font-size: 13px;
+  border-radius: 22px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.25s ease, transform 0.25s ease;
+  transition: opacity 0.25s ease, transform 0.32s cubic-bezier(.2,.8,.3,1);
   z-index: 2147483006;
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.4);
-  max-width: 80vw;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  width: -moz-fit-content;
+  width: fit-content;
+  min-width: 88px;
+  max-width: min(78vw, 360px);
   text-align: center;
+  word-break: break-word;
 }
 #mini-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* 顶部横幅提示（20260929au）：长条形从顶部滑入 */
+/* 顶部横幅提示（20260929au 长条 → 20261223 现成小号居中胶囊 toast）
+   20261223 玩家反馈：旧版是几乎满宽、贴顶的直角横条，压在导航栏下方像「悬空挂着一块板」，
+   面积太大挡视野。现改为自适应宽度的胶囊：更矮、更窄、圆角全兜、带半透明模糊底，
+   只占一行字的高度，贴在导航栏下缘下方 8px 处居中。 */
 #top-banner {
   position: fixed;
   top: 0;
+  /* 20261223：--tb-top 由 _positionTopBanner 写入（当前可见顶栏底边 + 8px 间距）。
+     收起位移必须把这段偏移一起减掉——否则 top 下移后只上移自身高度仍会留在屏内。 */
+  --tb-top: 0px;
   left: 50%;
-  transform: translateX(-50%) translateY(-120%);
+  transform: translateX(-50%) translateY(calc(-100% - var(--tb-top, 0px) - 16px));
   z-index: 900;
-  width: min(94vw, 520px);
+  width: -moz-fit-content;
+  width: fit-content;
+  min-width: 88px;
+  max-width: min(78vw, 360px);
   background: var(--bg-elevated-2);
   color: var(--text);
   border: 1px solid var(--border);
-  border-top: none;
-  border-radius: 0 0 16px 16px;
-  padding: 12px 18px;
-  font-size: 13.5px;
-  line-height: 1.5;
+  border-radius: 22px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
   text-align: center;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   transition: transform 0.32s cubic-bezier(.2,.8,.3,1);
   /* 20261221d：收起时绝不拦触摸（避让顶部导航栏后，残留在屏内的收起态也不能挡按钮） */
   pointer-events: none;
   cursor: default;
+  word-break: break-word;
 }
 #top-banner.show { transform: translateX(-50%) translateY(0); pointer-events: auto; }
-#top-banner .tb-sub { font-size: 12px; color: var(--text-tertiary); margin-top: 2px; }
+#top-banner .tb-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 1px; }
 
 /* 图标红点（未读提醒，20260929au） */
 .icon-badge {
@@ -2908,6 +2934,8 @@ body.theme-light #ctx-menu {
 }
 .poke-anim > svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .poke-anim .big, .poke-anim .small { stroke: none; }
+/* 20261223c：开启「显示玩家和角色的头像」后叠在球身上的头像层（轮廓与球逐帧同形） */
+.poke-anim .av { stroke: none; pointer-events: none; }
 .poke-anim .shade { fill: #000; filter: blur(.9px); pointer-events: none; }
 .poke-anim .nestLip { fill: none; stroke: rgba(255,255,255,.62); stroke-width: .56; pointer-events: none; }
 .poke-anim .pout { stroke: none; pointer-events: none; }
@@ -3094,12 +3122,14 @@ body.theme-light .callend-msg .callend-reason {
 }
 
 /* 20261106：角色主动音乐操作「提示条」（toast 形式，短暂显示后消散）——
-   居中顶部胶囊，带 ♪ 图标 + 角色名 + 动作文字，2.6s 后淡出。 */
+   居中顶部胶囊，带 ♪ 图标 + 角色名 + 动作文字，2.6s 后淡出。
+   20261223d：从 top:14px 挪到导航栏下方，与 #top-banner / #mini-toast 同一落点（--tb-top 由 JS 写入）。 */
 #bm-ma-toast {
   position: fixed;
-  top: 14px;
+  top: 0;
+  --tb-top: 0px;
   left: 50%;
-  transform: translate(-50%, -16px);
+  transform: translate(-50%, calc(-100% - var(--tb-top, 0px) - 16px));
   z-index: 9990;
   display: inline-flex;
   align-items: center;
@@ -3121,7 +3151,7 @@ body.theme-light .callend-msg .callend-reason {
   text-shadow: 0 1px 2px rgba(20, 16, 40, 0.35);
 }
 #bm-ma-toast.bm-ma-show { opacity: 1; transform: translate(-50%, 0); }
-#bm-ma-toast.bm-ma-hide { opacity: 0; transform: translate(-50%, -16px); }
+#bm-ma-toast.bm-ma-hide { opacity: 0; transform: translate(-50%, calc(-100% - var(--tb-top, 0px) - 16px)); }
 #bm-ma-toast .bm-ma-ico {
   flex: none;
   display: inline-flex;

@@ -89,6 +89,22 @@ public class BmBackgroundReceiver extends BroadcastReceiver {
         // 2. 尝试通过插件实例推事件（进程存活 + WebView 已初始化的通信捷径）
         //    emitDue 内部判实例/桥/WebView 存活，任一缺失返回 false → 走兜底通知
         boolean pushed = BmBackgroundPlugin.emitDue(taskId, task.charId, task.dueAt);
+        if (pushed) {
+            /* 20261223d：到点把事件推给 JS 后，短暂持一把 CPU 唤醒锁——
+               主动消息要在后台完成「生成 / 落库 / 掷目光 / 目光拉回前台」，若 CPU 立刻睡下去，
+               JS 的异步链路会停在半路，拉回就失效了。只对「真的推给了 JS」的任务持锁 45 秒，
+               超时自动释放；WebView 不在（pushed=false）不持锁。 */
+            try {
+                android.os.PowerManager pm = (android.os.PowerManager) context
+                        .getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    android.os.PowerManager.WakeLock wl = pm.newWakeLock(
+                            android.os.PowerManager.PARTIAL_WAKE_LOCK, "bairimeng:bgtask");
+                    wl.setReferenceCounted(false);
+                    wl.acquire(45000);
+                }
+            } catch (Throwable t) {}
+        }
         if (!pushed) {
             // WebView 不可用 → 保留 pending 等回前台 recoverDue 处理。
             // 四季的内容类任务（kind=seasonNote / seasonCare）玩家明确要求**不是通知类**，

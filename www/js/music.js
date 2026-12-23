@@ -2809,6 +2809,8 @@ window.bmMusicUI = (function () {
     }
     const who = (c && c.name) ? c.name : '访客';
     el.innerHTML = `<span class="bm-ma-ico"><i data-icon="music" data-size="16"></i></span><span class="bm-ma-who">${who}</span><span class="bm-ma-txt">${text || ''}</span>`;
+    /* 20261223d：音乐操作提示条也落在导航栏下方（与顶部提示条/轻提示同位置） */
+    try { if (typeof _positionTopBanner === 'function') _positionTopBanner(el); } catch (e) {}
     el.classList.remove('bm-ma-hide');
     el.classList.add('bm-ma-show');
     if (_maToastTimer) clearTimeout(_maToastTimer);

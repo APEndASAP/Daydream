@@ -134,6 +134,8 @@ public class BmMusicFloatPlugin extends Plugin {
        这两个值记当前高亮的起止行，用来判断「同一句」以便原地返回。 */
     private int lyricActiveStart = -1;
     private int lyricActiveEnd = -1;
+    /* 20261223：歌词滚动框最近一次应用「上下半框高留白」时的高度（px），用于高度变化时重算留白 */
+    private int lyricViewportH = 0;
     /* 20261111：进度/封面判等缓存。心跳 500ms 一次，重复写同值会白白触发 setText/layout；
        浮窗 View 与 Capacitor WebView 共用主线程，这部分开销会直接拖慢 App 内部界面。 */
     /* 20261111：头像 drawable 判等缓存。每次全量推送都会重新 new 一个
@@ -562,7 +564,10 @@ public class BmMusicFloatPlugin extends Plugin {
         root.addView(dot);
     }
 
-    /* —— 2号 mini：双头像 + 歌名/艺术家/歌词 + 播放暂停 + 收起 —— */
+    /* —— 2号 mini：20261223 玩家定稿 ——「一整条只显示歌词 + 播放/暂停按钮」 ——
+       旧版是双头像 + 歌名 + 歌手 + 第三行歌词 + 播放 + 收起，内容挤、歌名/歌手占了大半条；
+       现在收成一条纯歌词长条：左边一句歌词（有翻译优先中文），右边播放/暂停圆钮。
+       点长条其它位置 → 展开三级卡；收起从三级卡的 ✕ 回圆点。 */
     private void buildMini(FrameLayout root) {
         LinearLayout mini = new LinearLayout(getContext());
         mini.setTag("bm-mf-mini");
@@ -574,44 +579,25 @@ public class BmMusicFloatPlugin extends Plugin {
         miniBg.setCornerRadius(dp(20));
         miniBg.setStroke(dp(1), 0x1F2B2926);
         mini.setBackground(miniBg);
-        mini.setPadding(dp(10), dp(10), dp(10), dp(10));
+        mini.setPadding(dp(16), dp(8), dp(8), dp(8));
 
-        FrameLayout avs = new FrameLayout(getContext());
-        miniAvMine = makeAvatar(dp(34), "我");
-        miniAvTa = makeAvatar(dp(34), "TA");
-        avs.addView(miniAvMine, new FrameLayout.LayoutParams(dp(34), dp(34)));
-        FrameLayout.LayoutParams taLp = new FrameLayout.LayoutParams(dp(34), dp(34));
-        taLp.leftMargin = dp(18);
-        avs.addView(miniAvTa, taLp);
-        mini.addView(avs, new LinearLayout.LayoutParams(dp(52), dp(34)));
-
-        LinearLayout info = new LinearLayout(getContext());
-        info.setOrientation(LinearLayout.VERTICAL);
-        info.setPadding(dp(8), 0, 0, 0);
-        miniTitle = makeText(13, PAPER_INK, true);
-        info.addView(miniTitle);
-        miniArtist = makeText(11, PAPER_DIM, false);
-        info.addView(miniArtist);
-        miniLyric = makeText(10, PAPER_FAINT, false);
-        info.addView(miniLyric);
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(dp(138), ViewGroup.LayoutParams.WRAP_CONTENT);
-        mini.addView(info, infoLp);
+        miniLyric = makeText(13, PAPER_INK, false);
+        miniLyric.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lyLp = new LinearLayout.LayoutParams(dp(200), ViewGroup.LayoutParams.WRAP_CONTENT);
+        mini.addView(miniLyric, lyLp);
 
         miniPpBtn = new IconBtn(getContext(), ICONS_PLAY, PAPER_ACCENT, dp(34), dp(14), 0xFFF1EBE3);
         miniPpBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { try { fireJsEvent("onToggle", new JSObject()); } catch (Throwable t) {} }
         });
         LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        ppLp.leftMargin = dp(6);
+        ppLp.leftMargin = dp(8);
         mini.addView(miniPpBtn, ppLp);
 
-        miniCollapseBtn = new IconBtn(getContext(), ICONS_CLOSE, PAPER_DIM, dp(30), dp(11), 0x00000000);
-        miniCollapseBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { try { collapseFloat(); } catch (Throwable t) {} }
-        });
-        LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(dp(30), dp(30));
-        clLp.leftMargin = dp(2);
-        mini.addView(miniCollapseBtn, clLp);
+        /* 玩家定稿：二级不再放头像 / 歌名 / 歌手 / 收起按钮（相关字段置空，其余逻辑全是判空安全的） */
+        miniAvMine = null; miniAvTa = null;
+        miniTitle = null; miniArtist = null;
+        miniCollapseBtn = null;
 
         mini.setVisibility(View.GONE);
         miniView = mini;
@@ -760,18 +746,17 @@ public class BmMusicFloatPlugin extends Plugin {
         bodyRow.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         cardUi.addView(bodyRow, bodyLp);
 
-        /* —— 第四行：歌词（居中、逐句高亮、可滚动） —— */
-        cardLyric = makeText(12, PAPER_FAINT, false);
-        cardLyric.setGravity(Gravity.CENTER);
-        cardLyric.setSingleLine(false);
-        cardLyric.setVisibility(View.GONE);   // 有逐句歌词时隐藏单行，无歌词时才用它显示「暂无歌词」
-        LinearLayout.LayoutParams lyricLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lyricLp.topMargin = dp(8);
-        cardUi.addView(cardLyric, lyricLp);
-
+        /* —— 第四行：歌词区（20261223 重构：固定高度容器，滚动歌词 / 「暂无歌词」同格叠放）——
+           旧版无歌词时把 ScrollView GONE、「暂无歌词」单行顶上 → 歌词区塌陷，
+           进度条和按钮整排上移；有歌词时 ScrollView 又没有上下留白，
+           首句/末句永远贴顶贴底、滚不到正中。
+           现在：容器恒 100dp 永不塌；ScrollView 常驻占位（无歌词时只 INVISIBLE），
+           「暂无歌词」居中叠在同一格上；滚动居中靠给文本上下各加半框高留白实现。 */
+        FrameLayout lyricBox = new FrameLayout(getContext());
         cardLyricScroll = new android.widget.ScrollView(getContext());
         cardLyricScroll.setVerticalScrollBarEnabled(false);
         cardLyricScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        cardLyricScroll.setFillViewport(true);
         cardLyricLines = new TextView(getContext());
         cardLyricLines.setTextColor(PAPER_FAINT);
         cardLyricLines.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -779,9 +764,25 @@ public class BmMusicFloatPlugin extends Plugin {
         cardLyricLines.setLineSpacing(dp(4), 1.35f);
         cardLyricLines.setPadding(0, dp(4), 0, dp(4));
         cardLyricScroll.addView(cardLyricLines, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams lyScrollLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100));
-        lyScrollLp.topMargin = dp(6);
-        cardUi.addView(cardLyricScroll, lyScrollLp);
+        lyricBox.addView(cardLyricScroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        cardLyric = makeText(12, PAPER_FAINT, false);
+        cardLyric.setGravity(Gravity.CENTER);
+        cardLyric.setSingleLine(false);
+        cardLyric.setVisibility(View.GONE);   // 有逐句歌词时隐藏单行，无歌词时才用它显示「暂无歌词」
+        lyricBox.addView(cardLyric, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout.LayoutParams lyBoxLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(100));
+        lyBoxLp.topMargin = dp(6);
+        cardUi.addView(lyricBox, lyBoxLp);
+        /* 框高变化（首次测量 / 从 dot、mini 切进三级卡 / 缩放）时重新把当前句放回正中 */
+        cardLyricScroll.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                int nh = b - t, oh = ob - ot;
+                if (nh > 0 && nh != oh) {
+                    v.post(new Runnable() { @Override public void run() { onLyricViewportChanged(); } });
+                }
+            }
+        });
 
         /* —— 进度条 —— */
         buildProgress(cardUi);
@@ -957,7 +958,9 @@ public class BmMusicFloatPlugin extends Plugin {
             if (prevBtn != null) prevBtn.setTheme(themeBtnIco, themeBtnBg);
             if (nextBtn != null) nextBtn.setTheme(themeBtnIco, themeBtnBg);
             if (listBtn != null) listBtn.setTheme(themeBtnIco, themeBtnBg);
-            if (ppBtn != null) ppBtn.setTheme(paper ? PAPER_ACCENT : ACCENT, paper ? 0xFFFFFDFA : ACCENT);
+            /* 20261223：深色/玻璃主题下旧值把图标色和圆底色都写成同一个 ACCENT 紫
+               → 紫圆上画紫图标，玩家看到的只有「一个没有图标的紫色圆」。图标必须是白色。 */
+            if (ppBtn != null) ppBtn.setTheme(paper ? PAPER_ACCENT : 0xFFFFFFFF, paper ? 0xFFFFFDFA : ACCENT);
 
             if (progressTrack != null) {
                 GradientDrawable tb = new GradientDrawable();
@@ -985,8 +988,9 @@ public class BmMusicFloatPlugin extends Plugin {
             }
             if (miniTitle != null) miniTitle.setTextColor(themeInk);
             if (miniArtist != null) miniArtist.setTextColor(themeDim);
-            if (miniLyric != null) miniLyric.setTextColor(themeFaint);
-            if (miniPpBtn != null) miniPpBtn.setTheme(paper ? PAPER_ACCENT : ACCENT, paper ? 0xFFF1EBE3 : 0x33FFFFFF);
+            if (miniLyric != null) miniLyric.setTextColor(themeInk);   // 20261223：二级长条只显示歌词，用主墨色更清楚
+            /* 20261223：深色主题下图标用亮白，避免紫图标 + 半透明底对比过低看不清 */
+            if (miniPpBtn != null) miniPpBtn.setTheme(paper ? PAPER_ACCENT : 0xFFF2F5FF, paper ? 0xFFF1EBE3 : 0x33FFFFFF);
             if (miniCollapseBtn != null) miniCollapseBtn.setTheme(themeDim, 0x00000000);
         } catch (Throwable t) {}
     }
@@ -1567,10 +1571,9 @@ public class BmMusicFloatPlugin extends Plugin {
             if (cardTitle != null) cardTitle.setText(t);
             if (cardArtist != null) cardArtist.setText(a);
 
-            String lyr = lyric != null ? lyric : "";
-            if (miniLyric != null) miniLyric.setText(lyr);
-            if (cardLyric != null) cardLyric.setText(lyr);
             // 20261105：逐句歌词渲染（有 lyricTexts 时显示滚动区，隐藏单行；否则单行显示当前句/暂无歌词）
+            // 20261223：mini 单行歌词与 card「暂无歌词」统一由 renderLyricLines 设置
+            //           （mini 要优先显示中文译文，不能在这里直接塞 curLyric 原文）
             renderLyricLines();
 
             if (cardTogetherTime != null) cardTogetherTime.setText(togetherText != null ? togetherText : "");
@@ -1591,16 +1594,35 @@ public class BmMusicFloatPlugin extends Plugin {
     /* 20261105：逐句歌词渲染——高亮当前句 + 滚动居中，复刻软件内滚动歌词
        20261119（玩家要求「歌词要带翻译」）：双语歌词同一时间戳有「原文 + 译文」两行，
        高亮必须整组一起亮。原来只亮 active 一行（时间戳相同取最后一条），
-       表现为「原文灰、只有译文亮」，看着像把原文丢了。 */
+       表现为「原文灰、只有译文亮」，看着像把原文丢了。
+       20261223（玩家反馈三连修）：
+         ① 二级 mini 的单行歌词在有翻译时优先显示中文译文行（以前取组首=原文）；
+         ② 歌词框固定 100dp、两种状态叠放，无歌词时不再把 ScrollView 收起导致整块塌陷；
+         ③ 居中改由「文本上下各加半个框高留白 + scrollTo」实现，首句/末句也能停在正中，
+            不会再因为内容不够长而贴顶/贴底。 */
     private void renderLyricLines() {
         try {
             boolean hasLines = lyricTexts != null && !lyricTexts.isEmpty();
-            if (cardLyricScroll != null) cardLyricScroll.setVisibility(hasLines ? View.VISIBLE : View.GONE);
-            if (cardLyric != null) {
-                if (hasLines) cardLyric.setVisibility(View.GONE);
-                else cardLyric.setVisibility(View.VISIBLE);
+            if (!hasLines) {
+                /* 无逐句歌词：ScrollView 只藏不撤（INVISIBLE 保留占位），容器高度不变；
+                   「暂无歌词」/ 单行当前句居中显示。 */
+                if (cardLyricScroll != null) cardLyricScroll.setVisibility(View.INVISIBLE);
+                if (cardLyric != null) {
+                    String t = lyric != null ? lyric : "";
+                    if (t.length() == 0) t = "暂无歌词";
+                    if (!t.equals(String.valueOf(cardLyric.getText()))) cardLyric.setText(t);
+                    cardLyric.setVisibility(View.VISIBLE);
+                }
+                if (miniLyric != null) {
+                    String t = lyric != null ? lyric : "";
+                    if (t.length() == 0) t = "暂无歌词";
+                    if (!t.equals(String.valueOf(miniLyric.getText()))) miniLyric.setText(t);
+                }
+                return;
             }
-            if (!hasLines || cardLyricLines == null) return;
+            if (cardLyricScroll != null) cardLyricScroll.setVisibility(View.VISIBLE);
+            if (cardLyric != null) cardLyric.setVisibility(View.GONE);
+
             int active = lyricActiveIdxForPosition();
             // 向前后扩到「同一时间戳」的整组（原文 + 译文）
             int s = active, e = active;
@@ -1612,10 +1634,37 @@ public class BmMusicFloatPlugin extends Plugin {
                             && Math.abs(lyricTimes.get(e + 1)[0] - t0) < 0.001f) e++;
                 }
             } catch (Throwable t) { s = active; e = active; }
+
+            /* 二级 mini 单行歌词（20261223）：随高亮句同步；同一组里优先中文译文行，
+               没有中文（纯外文无翻译 / 原文本来就是中文）才用组首原文。
+               放在早退之前，保证 mini 第一次渲染、以及只推 position 的心跳也能跟上。 */
+            if (miniLyric != null) {
+                String cur = "";
+                int gs = s >= 0 ? s : 0;
+                if (gs < lyricTexts.size()) {
+                    int ge = Math.min(Math.max(e, gs), lyricTexts.size() - 1);
+                    for (int i = ge; i >= gs; i--) {
+                        if (hasCjk(lyricTexts.get(i))) { cur = lyricTexts.get(i); break; }
+                    }
+                    if (cur.length() == 0) cur = lyricTexts.get(gs);
+                }
+                if (!cur.equals(String.valueOf(miniLyric.getText()))) miniLyric.setText(cur);
+            }
+
+            if (cardLyricLines == null) return;
             /* 20261111 主线程减负：同一组就原地返回 ——
                此前无论高亮句有没有变，每次心跳（500ms）都会把整段歌词重拼成
                SpannableString、逐行 setSpan、再 setText 触发一次 layout。 */
-            if (active == lyricActiveIdx && s == lyricActiveStart && e == lyricActiveEnd) return;
+            if (active == lyricActiveIdx && s == lyricActiveStart && e == lyricActiveEnd) {
+                // 同一组也兜一次居中：切回三级卡 / 框高刚变化时，框内留白与滚动位置要重新就位
+                if (cardLyricScroll != null && cardLyricScroll.getHeight() > 0) {
+                    int hh = cardLyricScroll.getHeight();
+                    if (lyricViewportH != hh || cardLyricLines.getPaddingTop() != hh / 2) {
+                        centerLyricOn(s >= 0 ? s : 0, s >= 0 ? e : 0, 0);
+                    }
+                }
+                return;
+            }
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < lyricTexts.size(); i++) {
                 if (i > 0) sb.append('\n');
@@ -1637,46 +1686,80 @@ public class BmMusicFloatPlugin extends Plugin {
                 offset += len + 1;   // +1 换行
             }
             cardLyricLines.setText(ss);
-            // 20261109 修复「2号 mini 形态歌词不跟随」：mini 的单行歌词随高亮句同步
-            if (miniLyric != null) {
-                String cur = (s >= 0 && s < lyricTexts.size()) ? lyricTexts.get(s) : "";
-                if (!cur.equals(String.valueOf(miniLyric.getText()))) miniLyric.setText(cur);
-            }
-            // 滚动居中到当前组（只在组变化时滚，唱同一句期间不弹回）
-            if (active != lyricActiveIdx || s != lyricActiveStart) {
-                lyricActiveIdx = active;
-                lyricActiveStart = s;
-                lyricActiveEnd = e;
-                if (active >= 0) centerLyricOn(s, 0);
-            }
+            lyricActiveIdx = active;
+            lyricActiveStart = s;
+            lyricActiveEnd = e;
+            // 居中到当前组：前奏（active=-1）时也把第一句放正中，不残留旧滚动位置
+            centerLyricOn(s >= 0 ? s : 0, s >= 0 ? e : 0, 0);
         } catch (Throwable t) {}
     }
 
-    /* 20261119：把当前句放到歌词框正中。
-       旧写法 `lineCenter - scrollView.getHeight()/2` 有两个坑：
-         ① 没算 TextView 的 paddingTop（6dp）→ 目标位置整体偏上；
-         ② ScrollView 刚 setVisibility(VISIBLE) 那一帧 getHeight() 还是 0 →
-            viewCenter=0，target=行中心，当前句直接被滚到框外/最上方。
-       现在高度或 layout 没准备好就延迟重试（最多 4 次 × 120ms），够了再算。 */
-    private void centerLyricOn(final int idx, final int retry) {
+    /* 是否含中文（判断双语组里的译文行） */
+    private static boolean hasCjk(String s) {
+        if (s == null) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch >= '\u4e00' && ch <= '\u9fff') return true;
+        }
+        return false;
+    }
+
+    /* 20261223：歌词滚动框高度变化（首次排版/切入三级卡/缩放）时重新就位 */
+    private void onLyricViewportChanged() {
         try {
             if (cardLyricScroll == null || cardLyricLines == null) return;
-            if (idx < 0 || idx >= lyricTexts.size()) return;
+            int h = cardLyricScroll.getHeight();
+            if (h <= 0 || lyricTexts == null || lyricTexts.isEmpty()) return;
+            int a = lyricActiveIdxForPosition();
+            int s = a >= 0 ? a : 0, e = s;
+            if (a >= 0) {
+                try {
+                    float t0 = lyricTimes.get(a)[0];
+                    while (s > 0 && Math.abs(lyricTimes.get(s - 1)[0] - t0) < 0.001f) s--;
+                    while (e + 1 < lyricTimes.size() && e + 1 < lyricTexts.size()
+                            && Math.abs(lyricTimes.get(e + 1)[0] - t0) < 0.001f) e++;
+                } catch (Throwable t) { s = a; e = a; }
+            }
+            centerLyricOn(s, e, 0);
+        } catch (Throwable t) {}
+    }
+
+    /* 20261119 初版 / 20261223 重写：把当前句（双语时整组）放到歌词框正中。
+       旧写法没有上下留白：首句和末句滚不到中间（ScrollView 最多只能滚到 0 或末尾），
+       于是玩家看到歌词「有时跑到最上面、有时跑到最下面」。
+       现在给 cardLyricLines 上下各加「半个框高」padding（首尾行也能滑到正中），
+       并用 scrollTo 即时定位（smoothScrollTo 在 500ms 心跳下会滞后、排队）。
+       高度 / layout 未就绪时短延迟重试（最多 5 次 × 100ms）。 */
+    private void centerLyricOn(final int sIdx, final int eIdx, final int retry) {
+        try {
+            if (cardLyricScroll == null || cardLyricLines == null) return;
+            if (sIdx < 0 || sIdx >= lyricTexts.size()) return;
             final int h = cardLyricScroll.getHeight();
             android.text.Layout layout = cardLyricLines.getLayout();
-            if (h <= 0 || layout == null) {
-                if (retry < 4) {
+            if (h <= 0 || layout == null || cardLyricLines.getLineCount() <= sIdx) {
+                if (retry < 5) {
                     cardLyricScroll.postDelayed(new Runnable() {
-                        @Override public void run() { centerLyricOn(idx, retry + 1); }
-                    }, 120);
+                        @Override public void run() { centerLyricOn(sIdx, eIdx, retry + 1); }
+                    }, 100);
                 }
                 return;
             }
+            final int half = h / 2;
+            if (lyricViewportH != h || cardLyricLines.getPaddingTop() != half) {
+                lyricViewportH = h;
+                cardLyricLines.setPadding(0, half, 0, half);
+                // padding 改动会触发重新排版：稍等一帧按最新 layout 再定位一次
+                cardLyricScroll.postDelayed(new Runnable() {
+                    @Override public void run() { centerLyricOn(sIdx, eIdx, retry + 1); }
+                }, 60);
+                return;
+            }
             int padTop = cardLyricLines.getPaddingTop();
-            int lineTop = padTop + layout.getLineTop(idx);
-            int lineBottom = padTop + layout.getLineBottom(idx);
-            int target = Math.max(0, (lineTop + lineBottom) / 2 - h / 2);
-            cardLyricScroll.smoothScrollTo(0, target);
+            int lineTop = padTop + layout.getLineTop(sIdx);
+            int last = Math.min(Math.max(eIdx, sIdx), cardLyricLines.getLineCount() - 1);
+            int lineBottom = padTop + layout.getLineBottom(last);
+            int target = Math.max(0, (lineTop + lineBottom) / 2 - half);
+            cardLyricScroll.scrollTo(0, target);
         } catch (Throwable t) {}
     }
 
@@ -1770,11 +1853,42 @@ public class BmMusicFloatPlugin extends Plugin {
             if (cardView != null) cardView.setVisibility(f == 2 ? View.VISIBLE : View.GONE);
             if (f == 2) {
                 applyCardWindowSize();
+                /* 20261223：切入三级卡后按新框高把当前句重新放回正中（dot/mini 隐藏态下高度是 0） */
+                if (overlayRoot != null) {
+                    overlayRoot.postDelayed(new Runnable() {
+                        @Override public void run() { lyricViewportH = 0; onLyricViewportChanged(); }
+                    }, 60);
+                }
             } else {
                 layoutParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
                 layoutParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
                 windowManager.updateViewLayout(overlayRoot, layoutParams);
+                /* 20261223：切到 1 号圆点 / 2 号长条后窗口尺寸变小，如果之前拖在屏幕右缘/底缘，
+                   新窗会有一部分甚至整块落在屏外 —— 玩家看到的就是「二级悬浮窗不显示」。
+                   等它排版完，把窗口收回屏幕内。 */
+                if (f == 1) {
+                    overlayRoot.postDelayed(new Runnable() {
+                        @Override public void run() { clampCurrentWindow(); }
+                    }, 80);
+                }
             }
+        } catch (Throwable t) {}
+    }
+
+    /* 20261223：按当前真实测量尺寸把悬浮窗收回屏幕内（WRAP_CONTENT 形态用） */
+    private void clampCurrentWindow() {
+        try {
+            if (overlayRoot == null || layoutParams == null || windowManager == null) return;
+            int w = overlayRoot.getWidth();
+            int h = overlayRoot.getHeight();
+            if (w <= 0 || h <= 0) return;
+            android.util.DisplayMetrics dm = android.content.res.Resources.getSystem().getDisplayMetrics();
+            boolean moved = false;
+            if (layoutParams.x + w > dm.widthPixels) { layoutParams.x = Math.max(0, dm.widthPixels - w); moved = true; }
+            if (layoutParams.y + h > dm.heightPixels) { layoutParams.y = Math.max(0, dm.heightPixels - h); moved = true; }
+            if (layoutParams.x < 0) { layoutParams.x = 0; moved = true; }
+            if (layoutParams.y < 0) { layoutParams.y = 0; moved = true; }
+            if (moved) windowManager.updateViewLayout(overlayRoot, layoutParams);
         } catch (Throwable t) {}
     }
 
@@ -1907,6 +2021,12 @@ public class BmMusicFloatPlugin extends Plugin {
             /* 判断按下点是否落在需要交互的子视图上（进度条 / 歌词滚动区） */
             private boolean isOnInteractiveChild(MotionEvent e) {
                 try {
+                    /* 20261223：只有三级卡（form==2）才存在可拖进度条 / 可滚歌词区。
+                       旧逻辑只看子视图自身 visibility：收起成圆点/长条后，ScrollView 和进度条
+                       仍报 VISIBLE、LocationOnScreen 还留着上次卡片的位置 → 圆点/长条正好落在
+                       那片旧坐标里时，点击被当成「按在歌词区」直接放行，root 收不到点击，
+                       形态永远切不过去（玩家看到的「二级悬浮窗不显示」）。 */
+                    if (form != 2) return false;
                     if (progressTrackWrap != null && progressTrackWrap.getVisibility() == View.VISIBLE) {
                         int[] loc = new int[2];
                         progressTrackWrap.getLocationOnScreen(loc);
@@ -2105,6 +2225,7 @@ public class BmMusicFloatPlugin extends Plugin {
         cardTogetherTime = null; cardEndBtn = null;
         cardCover = null; cardCoverPlaceholder = null;
         cardLyricScroll = null; cardLyricLines = null; lyricActiveIdx = -2;
+        lyricViewportH = 0;
         modeBtn = null; listBtn = null; ppBtn = null; prevBtn = null; nextBtn = null;
         miniPpBtn = null; miniCollapseBtn = null; cardCollapseBtn = null;
         progressTrack = null; progressThumb = null; progCurText = null; progDurText = null;

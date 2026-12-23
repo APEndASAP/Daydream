@@ -158,6 +158,15 @@ let chatTheme = {
      0 = 没调过，沿用 .msg-row .bubble 的 15px 默认值（现有观感不动）；
      12~22 = 玩家拖滑条自选，applyChatTheme 写进 --bubble-fz。 */
   bubbleFontSize: 0,
+  /* 20261223c 新增（织梦点 → 气泡）：气泡圆角 + 外侧上方小尖角
+     bubbleRadius：null=默认 18px；0~30=自选圆角（px）
+     bubbleTail：true=保留左右气泡外侧上方的尖角（默认，和原样一致）；false=四角统一圆角
+     bubbleTailRadius：null=默认 6px；0~18=自选尖角弧度（越小越尖、越大越圆） */
+  bubbleRadius: null,
+  bubbleTail: true,
+  bubbleTailRadius: null,
+  /* 20261223c 新增（织梦点 → 戳一戳）：戳一戳小动画里用玩家/角色头像替换两颗圆球 */
+  pokeAvatar: false,
 };
 
 /* 玩家资料 */
@@ -5261,8 +5270,10 @@ function appendMessage(m, scroll = true, container = null) {
     const pokeSide = fxDir === 'L' ? 1 : -1;
     const fxHtml = pokeAnimId === 'squish'
       ? `<span class="poke-fx" data-dir="${fxDir}">${pokeFxHtml(fxDir)}</span>`
-      : `<span class="poke-anim" data-anim="${pokeAnimId}" data-side="${pokeSide}"></span>`;
+      : `<span class="poke-anim" data-anim="${pokeAnimId}" data-side="${pokeSide}" data-char-id="${escapeHtml(m.charId || '')}"></span>`;
     row.innerHTML = `<div class="poke-msg">${fxHtml}<span><span class="poke-who">${escapeHtml(who)}</span> ${escapeHtml(m.content)}</span></div>`;
+    /* 20261223c：开了「显示玩家和角色的头像」→ 老动作 squish 的两颗球直接铺头像 */
+    { const _fx0 = row.querySelector('.poke-fx'); if (_fx0) _applyPokeAvSquish(_fx0, fxDir, m.charId); }
     // 长按/右键 → 删除（戳一戳不参与引用/转发/多选/撤回）
     let pokePress = null;
     const delPoke = () => showConfirm('删除这条戳一戳吗？', async () => {
@@ -5319,7 +5330,7 @@ function appendMessage(m, scroll = true, container = null) {
         if (tapT){
           clearTimeout(tapT);
           tapT = 0;
-          openPokeZoom(pokeAnimId, pokeSide, fxDir);
+          openPokeZoom(pokeAnimId, pokeSide, fxDir, m.charId);
           return;
         }
         tapT = setTimeout(() => { tapT = 0; pushPokeFrame(); }, 280);
@@ -13225,6 +13236,76 @@ function pokePartSvg(x, y, dx, dy, delay, r) {
     ' style="--px:' + dx + 'px;--py:' + dy + 'px;animation-delay:' + delay + 's"/>';
 }
 
+/* ============================================================================
+   20261223c：戳一戳 · 头像替换两颗圆球（织梦点 → 戳一戳 → 显示玩家和角色的头像）
+   ----------------------------------------------------------------------------
+   规则（按玩家口径）：
+     · 谁主动戳，谁就是那颗小球；被戳的是大球。
+     · 角色戳玩家（side=1，大球在右）：角色＝左小球、玩家＝右大球。
+     · 玩家戳角色（side=-1，大球在左）：玩家＝右小球、角色＝左大球。
+     · 球的颜色不换（角色紫、玩家粉），只是把圆形球面铺上对应一方的头像；
+       哪一方没设头像，那一颗球就保持原来的纯色。
+   实现：球体轮廓由逐帧路径/圆构成，用 SVG <pattern patternUnits="objectBoundingBox">
+   把头像裁进球里 —— 逐帧改 d / transform 时头像跟着一起变形、移动，动画本身一行不改。
+   ========================================================================== */
+function _pokeAvUrl(v) {
+  if (!v) return '';
+  try { return imgSrc(v, true) || imgSrc(v) || ''; } catch (e) { return ''; }
+}
+window.bmPokeAvatarUrls = function (side, charId) {
+  if (!chatTheme.pokeAvatar) return null;
+  let c = null;
+  try { c = characters.find(x => x.id === (charId || currentCharId)); } catch (e) {}
+  const chAv = c ? _pokeAvUrl(c.avatar) : '';
+  const plAv = _pokeAvUrl(playerProfile.avatar);
+  if (!chAv && !plAv) return null;
+  return side > 0 ? { small: chAv, big: plAv } : { small: plAv, big: chAv };
+};
+let _pokeAvUid = 0;
+function _pokeAvPattern(svg, url) {
+  try {
+    if (!url) return '';
+    const NS = 'http://www.w3.org/2000/svg';
+    let defs = svg.querySelector('defs');
+    if (!defs) { defs = document.createElementNS(NS, 'defs'); svg.insertBefore(defs, svg.firstChild); }
+    const id = 'pav' + (++_pokeAvUid);
+    const pat = document.createElementNS(NS, 'pattern');
+    pat.setAttribute('id', id);
+    pat.setAttribute('patternUnits', 'objectBoundingBox');
+    pat.setAttribute('patternContentUnits', 'objectBoundingBox');
+    pat.setAttribute('width', '1');
+    pat.setAttribute('height', '1');
+    const img = document.createElementNS(NS, 'image');
+    img.setAttribute('x', '0'); img.setAttribute('y', '0');
+    img.setAttribute('width', '1'); img.setAttribute('height', '1');
+    img.setAttribute('preserveAspectRatio', 'xMidYMid slice');
+    img.setAttribute('href', url);
+    pat.appendChild(img);
+    defs.appendChild(pat);
+    return 'url(#' + id + ')';
+  } catch (e) { return ''; }
+}
+/* 老动作 squish：.sq-big(path) / .sq-small(circle) 直接换填充图案 */
+function _applyPokeAvSquish(fx, dir, charId) {
+  try {
+    if (!fx || !chatTheme.pokeAvatar) return;
+    const side = dir === 'L' ? 1 : -1;
+    const av = window.bmPokeAvatarUrls(side, charId);
+    if (!av) return;
+    const svg = fx.querySelector('svg');
+    if (!svg) return;
+    const big = svg.querySelector('.sq-big');
+    const small = svg.querySelector('.sq-small');
+    if (big && av.big) {
+      const p = _pokeAvPattern(svg, av.big);
+      if (p) { big.style.fill = p; big.style.fillOpacity = '1'; }
+    }
+    if (small && av.small) {
+      const p = _pokeAvPattern(svg, av.small);
+      if (p) small.style.fill = p;
+    }
+  } catch (e) {}
+}
 /* 生成一个 30px 见方的动画球组 */
 function pokeFxHtml(dir) {
   const BX = dir === 'L' ? 16.4 : 7.6;      // 大球圆心
@@ -13275,7 +13356,7 @@ const POKE_ANIM_WORDS = [
      顺序放在 hug 之后：写「抱抱蹭蹭」时抱抱优先，「蹭着你」仍归 lean（更具体）。
      ⚠️ 角色那侧不读这张表 —— 它一直是 9 个动作等概率随机（pickCharPokeAnim），不受影响。 */
   ['squish', /蹭(?:一)?蹭/],
-  ['pat',    /摸摸头|摸(?:摸)?(?:你|我)?(?:的)?头|rua|顺毛|拍拍头/],
+  ['pat',    /摸摸头|摸摸|摸(?:摸)?(?:你|我)?(?:的)?头|rua|顺毛|拍拍头|拍拍/],
   ['pinch',  /捏脸|捏捏|掐脸|捏(?:你|我)(?:的)?脸/],
   ['angry',  /生气|气鼓鼓|气死|好气|不理你|哼(?:！|!|$)/],
 ];
@@ -13477,11 +13558,8 @@ async function gazePullToFront(){
     const P = (window.Capacitor && window.Capacitor.Plugins) || {};
     const BO = P.BmOverlay;
     if (!BO || typeof BO.pullToFront !== 'function') return false;
-    if (typeof BO.checkPermission === 'function'){
-      let st = null;
-      try { st = await BO.checkPermission(); } catch (e) { st = null; }
-      if (!(st && st.granted)) return false;
-    }
+    /* 20261223d：直接调原生 pullToFront（它内部已用 Settings.canDrawOverlays 同步兜底校验权限，
+       未授权返回 reason=no_permission）。后台/锁屏时少一次跨桥 checkPermission 往返，更稳。 */
     const r = await BO.pullToFront();
     return !!(r && r.ok);
   } catch (e) { return false; }
@@ -13563,7 +13641,7 @@ async function maybeGazeAfterProactive(charId){
    side  ：1 大球在右（角色戳玩家）/ -1 大球在左（玩家戳角色）
    dir   ：'L' / 'R'，只有 squish 用得到（决定哪颗球主动扑过去）
    关闭：播完再停留 0.45 秒自动淡出，不需要（也无法）点击关闭。 */
-function openPokeZoom(animId, side, dir){
+function openPokeZoom(animId, side, dir, charId){
   /* 20261116（玩家定）：这个放大层只能出现在聊天页。
      它 z-index 很高、又整层盖满屏幕，万一在开屏 / 主页 / 瞬间被触发，
      就会浮在那些界面上面 —— 所以入口先认一下当前视图，不在聊天页直接不创建。
@@ -13579,12 +13657,14 @@ function openPokeZoom(animId, side, dir){
   /* 结构直接复用垫片里那个容器（同一个 SVG 生成器），所以大小两版动作必然一致 */
   layer.innerHTML = isSquish
     ? '<span class="poke-fx play" data-dir="' + (dir === 'L' ? 'L' : 'R') + '">' + pokeFxHtml(dir === 'L' ? 'L' : 'R') + '</span>'
-    : '<span class="poke-anim" data-anim="' + escapeHtml(animId) + '" data-side="' + (side > 0 ? 1 : -1) + '"></span>';
+    : '<span class="poke-anim" data-anim="' + escapeHtml(animId) + '" data-side="' + (side > 0 ? 1 : -1) + '" data-char-id="' + escapeHtml(charId || currentCharId || '') + '"></span>';
   document.body.appendChild(layer);
   requestAnimationFrame(() => layer.classList.add('on'));
 
   let stop = null;
   if (isSquish){
+    const fx0 = layer.querySelector('.poke-fx');
+    if (fx0) _applyPokeAvSquish(fx0, dir === 'L' ? 'L' : 'R', charId || currentCharId);
     /* 20261116 修「放大后不动」：老动作 squish 的两颗球不是 CSS 动画，而是
        playPokeSquish 逐帧改 d/transform 画出来的；原来这里只塞了静态 SVG，
        所以放大层里那两颗球永远是静止的第一帧。
@@ -19644,6 +19724,8 @@ function miniToast(message) {
     document.body.appendChild(el);
   }
   el.textContent = message;
+  /* 20261223d：跟顶部提示条共用落点——导航栏底边下方 8px（含四季/星图全屏层顶栏换算） */
+  try { _positionTopBanner(el); } catch (e) {}
   el.classList.add('show');
   clearTimeout(_miniToastTimer);
   _miniToastTimer = setTimeout(() => el.classList.remove('show'), 1800);
@@ -19655,17 +19737,51 @@ let _bannerQueue = [];
 let _bannerBusy = false;
 /* 20261221d：顶部横幅必须避让当前页顶部导航栏（各页 .topbar 高度不同，不能写死）——
    横幅贴在导航栏底边下方，不再盖住导航栏按钮；找不到 topbar 才贴顶。 */
+/* 20261223：全屏 iframe 层（四季 / 关系星图 / 番茄钟）盖在页面上时，屏幕最上方可见的
+   导航栏是 iframe 自己那一条（父页面 .topbar 早被它盖住了）。这些页面同源，直接读
+   iframe 内部顶栏底边换算成父页面坐标；读不到才贴顶（如四季摄像头页本来没顶栏）。 */
+const _TB_LAYERS = ['#relmap-layer', '#season-layer', '#pomodoro-layer'];
+function _topBarBottomFor() {
+  // 1) 最上层全屏 iframe 层优先
+  for (const sel of _TB_LAYERS) {
+    const layer = document.querySelector(sel);
+    if (!layer || !layer.classList.contains('show')) continue;
+    const fr = layer.querySelector('iframe');
+    let best = 0;
+    if (fr) {
+      try {
+        const doc = fr.contentDocument || (fr.contentWindow && fr.contentWindow.document);
+        const win = fr.contentWindow;
+        const r0 = fr.getBoundingClientRect();
+        if (doc && doc.body && doc.body.children.length) {
+          doc.querySelectorAll('.topbar, #top, #bar2, header').forEach(tb => {
+            const cs = win.getComputedStyle(tb);
+            if (cs.display === 'none' || cs.visibility === 'hidden') return;
+            const r = tb.getBoundingClientRect();
+            if (r.height > 4) best = Math.max(best, r0.top + r.bottom);
+          });
+        }
+      } catch (e) {}
+    }
+    return best > 0 ? Math.ceil(best) : 0;
+  }
+  // 2) 普通页面：当前激活视图的直接子顶栏
+  const tb = document.querySelector('.view.active > .topbar');
+  if (tb) {
+    const r = tb.getBoundingClientRect();
+    if (r.height > 4) return Math.max(0, Math.ceil(r.bottom));
+  }
+  return 0;
+}
 function _positionTopBanner(el) {
   if (!el) return;
-  try {
-    const tb = document.querySelector('.view.active > .topbar');
-    let top = 0;
-    if (tb) {
-      const r = tb.getBoundingClientRect();
-      if (r.height > 0) top = Math.ceil(r.bottom);
-    }
-    el.style.top = top + 'px';
-  } catch (e) { el.style.top = '0px'; }
+  let top = 0;
+  try { top = _topBarBottomFor(); } catch (e) { top = 0; }
+  /* 20261223：提示条改小胶囊后，离顶栏底边留 8px 呼吸位（不再死贴导航栏像悬空挂板） */
+  top = (top > 0 ? top : 0) + 8;
+  el.style.top = top + 'px';
+  /* --tb-top 供 #top-banner 收起位移使用：收起时要连这段偏移一起移出屏幕 */
+  try { el.style.setProperty('--tb-top', top + 'px'); } catch (e) {}
 }
 try {
   window.addEventListener('resize', () => {
@@ -19673,6 +19789,93 @@ try {
     if (el && el.classList.contains('show')) _positionTopBanner(el);
   });
 } catch (e) {}
+
+/* 20261223：键盘收起后整页被顶上去、停在半空回不来（真机反馈：点聊天输入框，输入法关掉后
+   顶部导航栏被顶出屏幕、拉不回来）。
+   成因：聚焦输入框时 Android WebView / 手机浏览器会把文档或可视视口滚出偏移来露出输入框；
+   html/body 是 overflow:hidden/clip、#app 也是 overflow:hidden，这个偏移没有滚动条能拉回，
+   键盘收起后系统也不会自动复位。
+   这里在「键盘收起 / 输入框失焦」时统一复位：文档与 #app、.view 的滚动偏移清零；
+   若可视视口平移仍没回来，把仍挂着的输入框 blur 掉，逼浏览器/WebView 收回平移。
+   只动外层容器，不碰 .chat-scroll 等内部滚动区。 */
+(function () {
+  if (window.__bmKbViewportFix) return;
+  window.__bmKbViewportFix = true;
+  let fullH = curH();   // 见过的最大视口高度（作为键盘收起后的目标高度），初始=进页面时的整屏高度
+  let kbOpen = false;   // 键盘是否处于弹起状态
+
+  function vv() { return window.visualViewport || null; }
+  function curH() {
+    const v = vv();
+    const h1 = window.innerHeight || 0;
+    const h2 = v ? (v.height || 0) : 0;
+    // adjustResize：innerHeight 跟着变矮；浏览器键盘：只缩 visualViewport，取较小者
+    return h2 ? Math.min(h1 || h2, h2) : h1;
+  }
+  function isTextInput(a) {
+    if (!a || !a.tagName) return false;
+    const t = a.tagName;
+    return t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || !!a.isContentEditable;
+  }
+  function resetOuterScroll() {
+    try { if (window.scrollX || window.scrollY) window.scrollTo(0, 0); } catch (e) {}
+    try {
+      const se = document.scrollingElement;
+      if (se && (se.scrollTop || se.scrollLeft)) { se.scrollTop = 0; se.scrollLeft = 0; }
+    } catch (e) {}
+    try {
+      const de = document.documentElement;
+      if (de.scrollTop || de.scrollLeft) { de.scrollTop = 0; de.scrollLeft = 0; }
+      const b = document.body;
+      if (b && (b.scrollTop || b.scrollLeft)) { b.scrollTop = 0; b.scrollLeft = 0; }
+    } catch (e) {}
+    try {
+      const app = document.getElementById('app');
+      if (app && (app.scrollTop || app.scrollLeft)) { app.scrollTop = 0; app.scrollLeft = 0; }
+    } catch (e) {}
+    try {
+      document.querySelectorAll('.view').forEach(v => {
+        if (v.scrollTop || v.scrollLeft) { v.scrollTop = 0; v.scrollLeft = 0; }
+      });
+    } catch (e) {}
+  }
+  function recover() {
+    resetOuterScroll();
+    const v = vv();
+    const panned = v && ((v.offsetTop || 0) > 1 || (v.pageTop || 0) > 1 || Math.abs((v.scale || 1) - 1) > 0.01);
+    const scrolled = (window.scrollY || 0) > 0 || (window.scrollX || 0) > 0;
+    if ((panned || scrolled) && isTextInput(document.activeElement)) {
+      try { document.activeElement.blur(); } catch (e) {}
+      setTimeout(resetOuterScroll, 60); // blur 后系统可能还会补一次滚动，再清一遍
+    }
+  }
+  function onViewportChange() {
+    const h = curH();
+    if (h > fullH) fullH = h;
+    if (!fullH) return;
+    if (h < fullH - 80) { kbOpen = true; return; }   // 矮掉一大截 = 键盘弹起
+    if (kbOpen && h >= fullH - 2) {                  // 恢复到原高度 = 键盘收起
+      kbOpen = false;
+      recover();
+    }
+  }
+  window.addEventListener('resize', onViewportChange);
+  if (vv()) { try { vv().addEventListener('resize', onViewportChange); } catch (e) {} }
+  try {
+    window.addEventListener('orientationchange', () => { setTimeout(() => { fullH = 0; onViewportChange(); }, 300); });
+  } catch (e) {}
+  // 输入框失焦后兜底复位（部分 WebView 键盘收起不发 resize）
+  document.addEventListener('focusout', (e) => {
+    if (!isTextInput(e.target)) return;
+    setTimeout(() => {
+      if (!isTextInput(document.activeElement)) { kbOpen = false; recover(); }
+    }, 260);
+  }, true);
+  // 切回前台时若键盘已不在，也按恢复流程复位一次
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') setTimeout(onViewportChange, 120);
+  });
+})();
 
 function showTopBanner(html, opts = {}) {
   // 20260929be 细则五「终极降级」：低端机不弹顶部横幅（保滑动丝滑），只留红点角标
@@ -19703,6 +19906,10 @@ function showTopBanner(html, opts = {}) {
         const c = characters.find(x => x.id === item.charId);
         if (c) openChat(c.id);
       };
+    } else {
+      /* 20261223：不可点击的提示条清掉上一条残留的点击处理与手型，避免误跳旧角色 */
+      el.onclick = null;
+      el.style.cursor = '';
     }
     clearTimeout(el._t);
     el._t = setTimeout(() => {
@@ -21872,6 +22079,16 @@ async function showChatThemeModal() {
     const n = parseInt(chatTheme.bubbleFontSize, 10);
     return (Number.isFinite(n) && n >= 12 && n <= 22) ? n : 15;
   })();
+  /* 20261223c：气泡圆角 / 尖角当前值（没调过就显示默认 18px / 6px，开关默认开） */
+  const _brCur = (() => {
+    const n = parseInt(chatTheme.bubbleRadius, 10);
+    return (Number.isFinite(n) && n >= 0 && n <= 30) ? n : 18;
+  })();
+  const _btOn = chatTheme.bubbleTail !== false;
+  const _btCur = (() => {
+    const n = parseInt(chatTheme.bubbleTailRadius, 10);
+    return (Number.isFinite(n) && n >= 0 && n <= 18) ? n : 6;
+  })();
   openModal(`
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
       <div style="font-size:18px;font-weight:600;">织梦点</div>
@@ -21882,6 +22099,7 @@ async function showChatThemeModal() {
       <button class="btn dt-tab" data-dt-tab="色彩" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">色彩</button>
       <button class="btn dt-tab" data-dt-tab="玻璃" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">玻璃</button>
       <button class="btn dt-tab" data-dt-tab="气泡" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">气泡</button>
+      <button class="btn dt-tab" data-dt-tab="戳一戳" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">戳一戳</button>
       <button class="btn dt-tab" data-dt-tab="字体" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">字体</button>
       <button class="btn dt-tab" data-dt-tab="背景" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">背景</button>
       <button class="btn dt-tab" data-dt-tab="高级" style="flex:1;min-width:60px;padding:7px 4px;font-size:12.5px;">高级</button>
@@ -22027,10 +22245,50 @@ async function showChatThemeModal() {
       </div>
     </div>
 
+    <div class="field">
+      <label>气泡圆角</label>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:4px;">拖动滑条调整聊天气泡四个角的圆角大小（0～30px）。不拖就是原来的 18px，拖到哪里立刻生效、自动记住。</div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:10px;">
+        <span style="font-size:11px;color:var(--text-tertiary);flex-shrink:0;">方</span>
+        <input type="range" id="bubble-radius-range" min="0" max="30" step="1" value="${_brCur}" style="flex:1;min-width:0;accent-color:var(--purple);">
+        <span style="font-size:17px;color:var(--text-tertiary);flex-shrink:0;">圆</span>
+        <span id="bubble-radius-val" style="font-size:12px;font-weight:600;color:var(--purple);min-width:42px;text-align:right;flex-shrink:0;">${_brCur}px</span>
+      </div>
+    </div>
+
+    <div class="field">
+      <label style="display:flex;align-items:center;justify-content:space-between;">
+        <span>气泡尖角</span>
+        <input type="checkbox" id="bubble-tail-on" ${_btOn ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--purple);">
+      </label>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;">左边对方的气泡，小尖角在左上角；右边我的气泡，小尖角在右上角。关掉后四个角统一成上面的圆角。</div>
+      <div id="bubble-tail-row" style="display:flex;align-items:center;gap:10px;margin-top:10px;${_btOn ? '' : 'opacity:.42;'}">
+        <span style="font-size:11px;color:var(--text-tertiary);flex-shrink:0;">尖</span>
+        <input type="range" id="bubble-tail-range" min="0" max="18" step="1" value="${_btCur}" ${_btOn ? '' : 'disabled'} style="flex:1;min-width:0;accent-color:var(--purple);">
+        <span style="font-size:17px;color:var(--text-tertiary);flex-shrink:0;">圆</span>
+        <span id="bubble-tail-val" style="font-size:12px;font-weight:600;color:var(--purple);min-width:42px;text-align:right;flex-shrink:0;">${_btCur}px</span>
+      </div>
+    </div>
+
     <div style="background:var(--bg-elevated-2);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;margin-bottom:14px;">
-      <div style="font-size:11px;color:var(--text-tertiary);">预览效果（跟着上面的「排布 + 字号」实时变）</div>
+      <div style="font-size:11px;color:var(--text-tertiary);">预览效果（跟着上面的「排布 + 字号 + 圆角 + 尖角」实时变）</div>
       <div class="msg-row me"><div class="msg-body"><div class="bubble message message-sent" style="background:${chatTheme.bubbleMe};color:${chatTheme.bubbleMeText};">这样聊起来更有氛围啦</div></div></div>
       <div class="msg-row them"><div class="msg-body"><div class="bubble message message-received" style="background:${chatTheme.bubbleThem};color:${chatTheme.bubbleThemText};">你不在，我会想你。吃醋怎么了，就爱吃醋！</div></div></div>
+    </div>
+    </section>
+
+    <section class="dt-panel" data-dt-panel="戳一戳">
+    <div class="field">
+      <label style="display:flex;align-items:center;justify-content:space-between;">
+        <span>显示玩家和角色的头像</span>
+        <input type="checkbox" id="poke-avatar-on" ${chatTheme.pokeAvatar ? 'checked' : ''} style="width:18px;height:18px;accent-color:var(--purple);">
+      </label>
+      <div style="font-size:12px;color:var(--text-tertiary);margin-top:6px;line-height:1.6;">
+        开启后，戳一戳小动画里那两颗圆球会换成对应的头像，球的动作、大小、形变和颜色都照旧。<br>
+        · 谁主动戳，谁就是那颗小球；被戳的是大球。<br>
+        · 角色戳你：角色＝左边小球、玩家＝右边大球；你戳角色：玩家＝右边小球、角色＝左边大球。<br>
+        · 球本身的颜色（角色紫、玩家粉）不变，只把圆形球面换成头像；没设置头像的那一方仍显示原来的圆球。
+      </div>
     </div>
     </section>
 
@@ -22381,6 +22639,69 @@ async function showChatThemeModal() {
     };
     _fzRange.onchange = async () => {
       try { await setSetting('chatTheme', chatTheme); } catch (e) {}
+    };
+  }
+
+  /* 20261223c：气泡圆角滑条 + 尖角开关 / 弧度滑条 ——
+     与字号同一套：input 只改内存 + 变量（预览实时变），change / 勾选才落库。
+     圆角拖到 0 = 直角方块；尖角弧度 0 = 尖角完全尖锐，越大越圆。 */
+  const _brRange = $('#bubble-radius-range');
+  if (_brRange) {
+    _brRange.oninput = () => {
+      const n = parseInt(_brRange.value, 10);
+      const v = Number.isFinite(n) ? n : 18;
+      chatTheme.bubbleRadius = v;
+      applyBubbleShape();
+      const lab = $('#bubble-radius-val');
+      if (lab) lab.textContent = v + 'px';
+    };
+    _brRange.onchange = async () => {
+      try { await setSetting('chatTheme', chatTheme); } catch (e) {}
+    };
+  }
+  const _btOnEl = $('#bubble-tail-on');
+  const _btRange = $('#bubble-tail-range');
+  const _syncTailUi = () => {
+    const on = chatTheme.bubbleTail !== false;
+    const row = $('#bubble-tail-row');
+    if (row) row.style.opacity = on ? '' : '.42';
+    if (_btRange) { _btRange.disabled = !on; if (_btRange.parentElement) _btRange.parentElement.style.opacity = on ? '' : '.42'; }
+  };
+  if (_btOnEl) {
+    _btOnEl.onchange = async () => {
+      chatTheme.bubbleTail = !!_btOnEl.checked;
+      applyBubbleShape();
+      _syncTailUi();
+      try { await setSetting('chatTheme', chatTheme); } catch (e) {}
+    };
+  }
+  if (_btRange) {
+    _btRange.oninput = () => {
+      const n = parseInt(_btRange.value, 10);
+      const v = Number.isFinite(n) ? n : 6;
+      chatTheme.bubbleTailRadius = v;
+      applyBubbleShape();
+      const lab = $('#bubble-tail-val');
+      if (lab) lab.textContent = v + 'px';
+    };
+    _btRange.onchange = async () => {
+      try { await setSetting('chatTheme', chatTheme); } catch (e) {}
+    };
+  }
+
+  /* 20261223c：戳一戳头像开关 —— 勾选即落库并立刻重绘聊天里的戳一戳（已渲染的垫片也同步换头像） */
+  const _pokeAvOn = $('#poke-avatar-on');
+  if (_pokeAvOn) {
+    _pokeAvOn.onchange = async () => {
+      chatTheme.pokeAvatar = !!_pokeAvOn.checked;
+      try { await setSetting('chatTheme', chatTheme); } catch (e) {}
+      applyChatTheme();
+      try {
+        if (currentCharId && document.body.dataset.view === 'chat' && typeof renderMessages === 'function') {
+          await renderMessages(currentCharId);
+        }
+      } catch (e) {}
+      miniToast(chatTheme.pokeAvatar ? '戳一戳已换头像' : '戳一戳已恢复圆球');
     };
   }
 
@@ -23343,6 +23664,23 @@ function applyBubbleFontSize(v) {
   scheduleBubbleFit();
 }
 
+/* 20261223c：气泡圆角 + 尖角（织梦点 → 气泡 tab 的两条滑条 + 一个开关）。
+   ——统一写两个 :root 变量，style.css 的 .msg-row .bubble / .them / .me 直接 var() 消费：
+     --bubble-radius：气泡四角基础圆角（默认 18px）
+     --bubble-tail  ：外侧上方那个小尖角的圆角（默认 6px；关掉尖角时写成本身圆角，四角统一）
+   默认值必须与原样式一模一样，没动过滑条的存档观感一字不变。 */
+function applyBubbleShape() {
+  const root = document.documentElement.style;
+  const rr = chatTheme.bubbleRadius;
+  const r = (typeof rr === 'number' && Number.isFinite(rr) && rr >= 0 && rr <= 40) ? Math.round(rr) : 18;
+  const tr0 = chatTheme.bubbleTailRadius;
+  const tr = (typeof tr0 === 'number' && Number.isFinite(tr0) && tr0 >= 0 && tr0 <= 40) ? Math.round(tr0) : 6;
+  const tailOn = chatTheme.bubbleTail !== false;
+  // 尖角弧度不能超过基础圆角（否则 CSS 会裁成奇怪的鼓包）
+  root.setProperty('--bubble-radius', r + 'px');
+  root.setProperty('--bubble-tail', (tailOn ? Math.min(tr, r) : r) + 'px');
+}
+
 /* ============================================================
    单行优先：气泡宽度收成「最长那一行」（20261110 用户定案）
    ------------------------------------------------------------
@@ -23501,6 +23839,8 @@ function applyChatTheme() {
   /* 20261110：气泡字号（织梦点 → 气泡 tab 的滑条）——
      0/非数字 = 不挂类、不写变量，沿用默认 15px；12~22 = 生效。 */
   applyBubbleFontSize(chatTheme.bubbleFontSize);
+  /* 20261223c：气泡圆角 + 尖角（与字号同一套：写 :root 变量，默认 18px / 6px 与原样一致） */
+  applyBubbleShape();
   /* 20261114 修「切回默认档气泡还是又宽又空」：
      原来这里是 `if (_bLine) scheduleBubbleFit();` —— 只有进「单行优先」才调，
      而 scheduleBubbleFit() 里「非单行优先 → 清掉所有内联 width」那段恰好被这个 if 挡掉了。
@@ -25329,6 +25669,24 @@ function bindChatSettings(s, onSave, tcChar) {
     try { window.addEventListener('focus', syncGazeOverlayStatus, { once: true }); } catch (e) {}
     requestOverlayPermission().then(() => setTimeout(syncGazeOverlayStatus, 1200));
   };
+  /* 20261223d：勾选「目光 · 触发时拉回」的当下就绑定申请悬浮窗权限（不再等到点保存）——
+     勾上 = 要后台拉回 = 必须 SYSTEM_ALERT_WINDOW（后台启动豁免）；未授权立即跳系统设置页，
+     授权回来自动刷新状态；已授权只刷新不打扰。 */
+  const gazePullCb = $('#cs-event-gaze-pull');
+  if (gazePullCb) {
+    gazePullCb.addEventListener('change', () => {
+      if (!gazePullCb.checked) { syncGazeOverlayStatus(); return; }
+      if (!bmOverlayNative()) {
+        miniToast('网页版不支持后台拉回（安装版勾选后会自动申请悬浮窗权限）');
+        return;
+      }
+      bmOverlayCheckPermission().then(g => {
+        if (g) { syncGazeOverlayStatus(); return; }
+        try { window.addEventListener('focus', syncGazeOverlayStatus, { once: true }); } catch (e) {}
+        requestOverlayPermission().then(() => setTimeout(syncGazeOverlayStatus, 1200));
+      }).catch(() => {});
+    });
+  }
   // 20261105：使用情况访问（锁机权限）申请按钮 + 状态；位置权限申请按钮 + 状态
   const uStatus = $('#cs-usage-status');
   const syncUsageStatus = () => {
@@ -25601,8 +25959,8 @@ function bindChatSettings(s, onSave, tcChar) {
       s.eventGazePullBack = egPullEl.checked;
       /* 20261221d：打开「目光 · 触发时拉回」并保存时，主动确认手机系统悬浮窗权限
          （SYSTEM_ALERT_WINDOW，后台拉回靠它拿系统豁免）；未授权立刻引导去系统设置授权，
-         避免玩家开了开关却因没权限拉不回来。 */
-      if (egPullEl.checked && window.Capacitor) {
+         避免玩家开了开关却因没权限拉不回来。20261223d：勾选当下已申请过一次，这里兜底（仅安装版）。 */
+      if (egPullEl.checked && bmOverlayNative()) {
         setTimeout(() => {
           try {
             bmOverlayCheckPermission().then(g => { if (!g) requestOverlayPermission(); }).catch(() => {});
